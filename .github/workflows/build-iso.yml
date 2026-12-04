@@ -10,7 +10,7 @@ on:
       killbit_url:
         description: "URL du binaire killbit à embarquer"
         required: false
-        default: "https://github.com/r3dge/ANS-public/raw/refs/heads/main/bin/killbit"
+        default: "https://github.com/r3dge/ANS-public/raw/refs/heads/main/killbit"
       killbit_sha256:
         description: "Empreinte SHA-256 attendue (vide = pas de vérification)"
         required: false
@@ -36,7 +36,7 @@ permissions:
   contents: read
 
 env:
-  KILLBIT_URL_DEFAUT: "https://github.com/r3dge/ANS-public/raw/refs/heads/main/bin/killbit"
+  KILLBIT_URL_DEFAUT: "https://github.com/r3dge/ANS-public/raw/refs/heads/main/killbit"
   REPORT_URL_DEFAUT: "https://actionnumeriquesolidaire.org"
 
 jobs:

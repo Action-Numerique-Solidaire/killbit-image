@@ -1,7 +1,7 @@
 # killbit-image
 
 Construit une **ISO live amorçable** embarquant l'exécutable
-[`killbit`](https://github.com/r3dge/ANS-public/raw/refs/heads/main/bin/killbit),
+[`killbit`](https://github.com/r3dge/ANS-public/raw/refs/heads/main/killbit),
 tous ses prérequis d'exécution et rien d'autre, pour l'écrire sur une clé USB et
 effacer de façon sécurisée les supports des PC reconditionnés d'Action Numérique
 Solidaire.

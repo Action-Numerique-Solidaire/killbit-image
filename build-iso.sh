@@ -36,7 +36,10 @@ DEFAULT_ISO_NAME="killbit-live.iso"
 OUTPUT_ISO="${1:-$WORK_ROOT/$DEFAULT_ISO_NAME}"
 VOLID="KILLBIT"
 
-KILLBIT_URL="${KILLBIT_URL:-https://github.com/r3dge/ANS-public/raw/refs/heads/main/bin/killbit}"
+# Le binaire a ete deplace dans son depot : il etait sous « bin/killbit »
+# jusqu_au 2026-12-04, il est a la racine depuis. Un 404 ici vient d_abord de
+# la : verifier ou il se trouve dans r3dge/ANS-public avant de chercher plus loin.
+KILLBIT_URL="${KILLBIT_URL:-https://github.com/r3dge/ANS-public/raw/refs/heads/main/killbit}"
 # Empreinte attendue, optionnelle. L'URL pointe sur refs/heads/main : le binaire
 # peut changer sans préavis, et on ne grave pas une image dont on ignore le
 # contenu. Renseigner cette variable fige la version.
