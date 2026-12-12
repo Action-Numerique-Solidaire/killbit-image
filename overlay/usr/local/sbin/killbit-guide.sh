@@ -20,6 +20,12 @@ BACKTITLE="killbit  --  Action Numerique Solidaire"
 # supprime le decompte : l'effacement part des la validation de l'identifiant.
 DELAI_AVANT_EFFACEMENT=8
 ACCUEIL_TEXTE=/usr/local/sbin/killbit-session.sh
+# Rapport de configuration du poste : memoire (barrettes et emplacements),
+# disques (nombre et nature), licence Windows du firmware, etat du Wi-Fi. Son
+# resume s'affiche dans le recapitulatif, avant le decompte ; sa version
+# complete est ecrite en tete du journal du passage. Le front reste utilisable
+# si le fichier manque — une image plus ancienne, par exemple.
+INVENTAIRE=/usr/local/sbin/killbit-inventaire.sh
 # Rappel affiche dans la bordure basse de chaque boite de dialogue. Ctrl+Alt+F2
 # bascule sur une console deja connectee en root : c'est la seule sortie qui
 # fonctionne aussi pendant que killbit ecrit, puisqu'elle ne passe pas par
@@ -44,10 +50,27 @@ dlg() {
     3>&1 1>/dev/tty 2>&3 3>&-
 }
 
+# Liste des supports, sans ligne d'en-tete dans les deux cas : « ROTA 0/1 » ne
+# disait pas a l'operateur s'il avait devant lui un SSD ou des plateaux, le
+# script d'inventaire le nomme. Repli sur lsblk si l'image ne le porte pas.
+#
 # -e 1,2,7,11 ecarte ram, disquette, loop et lecteur optique : sans ce filtre le
 # squashfs de l'image live (loop0) et le media de demarrage (sr0) apparaissent
 # dans la liste des supports a effacer, juste a cote des vrais disques.
-disques() { lsblk -d -e 1,2,7,11 -o NAME,SIZE,ROTA,MODEL,SERIAL 2>/dev/null; }
+disques() {
+  if [[ -x "$INVENTAIRE" ]]; then
+    "$INVENTAIRE" --disques
+  else
+    lsblk -d -e 1,2,7,11 -o NAME,SIZE,ROTA,MODEL,SERIAL 2>/dev/null | tail -n +2
+  fi
+}
+
+# Les quatre lignes de resume du rapport de configuration, vides si l'image ne
+# porte pas le script : le recapitulatif garde alors exactement l'allure qu'il
+# avait avant.
+configuration_resume() {
+  [[ -x "$INVENTAIRE" ]] && "$INVENTAIRE" --resume
+}
 
 reseau() {
   local ip
@@ -77,9 +100,10 @@ Sans adresse IP, rien ne sera efface : killbit contacte son
 serveur avant d'ecrire. Brancher le cable, ou en Wi-Fi :
   nmcli dev wifi connect <SSID> password <mot_de_passe>
 
-Terminal : Ctrl+Alt+F2, deja connecte en root, a tout moment,
-meme pendant un effacement. Retour ici : Ctrl+Alt+F1, ou la
-commande « guide ». Sinon Echap, ou « Shell » en fin de passage.
+Terminal : Ctrl+Alt+F2, deja connecte en root, meme pendant un
+effacement. Retour ici : Ctrl+Alt+F1 ou la commande « guide ».
+
+Configuration (RAM, disques, licence Windows) : « inventaire ».
 
 Serveur : $report_url
 Journaux : $LOGDIR" 24 70
@@ -163,6 +187,20 @@ L'utiliser quand meme ?" 15 68 || continue
   done
 }
 
+configuration_textbox() {
+  local fichier
+  if ! [[ -x "$INVENTAIRE" ]]; then
+    dlg --title "Configuration" --msgbox \
+      "Cette image ne porte pas killbit-inventaire.sh." 7 60
+    return
+  fi
+  fichier="$(mktemp)"
+  "$INVENTAIRE" > "$fichier" 2>&1
+  dlg --title "Configuration du poste" --exit-label "Fermer" \
+    --textbox "$fichier" 24 78
+  rm -f "$fichier"
+}
+
 effacer() {
   local id="$1" rc horodatage journal
   horodatage="$(date -u '+%Y%m%dT%H%M%SZ')"
@@ -176,9 +214,18 @@ effacer() {
   # sorte qu'il se comporte comme sur une console tout en etant journalise. Un
   # simple « | tee » lui presenterait un tuyau a la place d'un terminal.
   clear
+  # Le rapport de configuration est ecrit EN TETE du journal, avant le premier
+  # octet efface : passe l'effacement, la licence Windows du firmware se relit
+  # encore (elle est dans une table ACPI) mais les partitions Windows, elles,
+  # ont disparu. « script -a » ajoute ensuite la sortie de killbit au meme
+  # fichier au lieu de l'ecraser.
+  if [[ -x "$INVENTAIRE" ]]; then
+    printf 'Lecture de la configuration du poste...\n'
+    { printf 'Poste : %s\n\n' "$id"; "$INVENTAIRE"; } > "$journal" 2>&1
+  fi
   printf '== killbit -i %s -u %s --yes\n' "$id" "$report_url"
   printf '== journal : %s\n\n' "$journal"
-  script -q -e -c "killbit -i '$id' -u '$report_url' --yes" "$journal"
+  script -a -q -e -c "killbit -i '$id' -u '$report_url' --yes" "$journal"
   rc=$?
   printf '\n== killbit a rendu le code %s\n' "$rc"
   printf '== Appuyer sur Entree pour revenir au menu.\n'
@@ -189,8 +236,10 @@ effacer() {
 while :; do
   demander_id || { clear; exec "$ACCUEIL_TEXTE"; }
 
+  # La liste ne porte plus de ligne d'en-tete : elle est vide, et non d'une
+  # seule ligne, quand aucun disque n'est visible.
   liste="$(disques)"
-  if [[ "$(printf '%s\n' "$liste" | wc -l)" -le 1 ]]; then
+  if [[ -z "$liste" ]]; then
     dlg --title "Aucun support detecte" --msgbox "\
 Aucun disque n'est visible.
 
@@ -207,6 +256,7 @@ du poste : le basculer en AHCI, puis redemarrer." 11 70
       --ok-label "Effacer maintenant" --cancel-label "Annuler" \
       --pause "\
 Poste   : $ID
+$(configuration_resume)
 Serveur : $report_url
 Reseau  : $(reseau)
 
@@ -222,8 +272,9 @@ pendant le decompte ; ensuite plus rien ne l'interrompt." 24 74 \
 
   choix="$(dlg --title "Passage termine" \
     --ok-label "Choisir" --cancel-label "Shell" \
-    --menu "Que faire maintenant ?" 13 62 4 \
+    --menu "Que faire maintenant ?" 14 62 5 \
       suivant "Traiter un autre poste" \
+      config  "Revoir la configuration du poste" \
       aide    "Reafficher l'aide" \
       arret   "Eteindre le poste" \
       relance "Redemarrer le poste")" || { clear; exec bash -i; }
@@ -231,6 +282,10 @@ pendant le decompte ; ensuite plus rien ne l'interrompt." 24 74 \
     arret)   clear; systemctl poweroff ;;
     relance) clear; systemctl reboot ;;
     aide)    aide ;;
+    # Relu APRES l'effacement : la licence du firmware et les barrettes y sont
+    # toujours, les partitions Windows n'y sont plus. Le rapport d'avant
+    # l'effacement, lui, reste en tete du journal du passage.
+    config)  configuration_textbox ;;
     *)       : ;;
   esac
 done

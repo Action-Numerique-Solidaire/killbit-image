@@ -41,11 +41,26 @@ else
   printf '               nmcli dev wifi connect <SSID> password <mot_de_passe>\n\n'
 fi
 
+# Rapport de configuration du poste : memoire, disques, licence Windows du
+# firmware, etat du Wi-Fi. C'est le meme script que celui dont le front guide
+# affiche le resume avant chaque effacement, et la commande « inventaire » en
+# rend la version complete.
+INVENTAIRE=/usr/local/sbin/killbit-inventaire.sh
+if [[ -x "$INVENTAIRE" ]]; then
+  printf '  Configuration :\n'
+  "$INVENTAIRE" --resume | sed 's/^/    /'
+  printf '\n'
+fi
+
 # -e 1,2,7,11 ecarte ram, disquette, loop et lecteur optique. Sans ce filtre,
 # le squashfs de l'image live (loop0) et le media de demarrage (sr0) figurent
 # dans la liste des supports a effacer, juste a cote des vrais disques.
-disques="$(lsblk -d -e 1,2,7,11 -o NAME,SIZE,ROTA,MODEL,SERIAL 2>/dev/null)"
-if [[ "$(printf '%s\n' "$disques" | wc -l)" -le 1 ]]; then
+if [[ -x "$INVENTAIRE" ]]; then
+  disques="$("$INVENTAIRE" --disques)"
+else
+  disques="$(lsblk -d -e 1,2,7,11 -o NAME,SIZE,ROTA,MODEL,SERIAL 2>/dev/null | tail -n +2)"
+fi
+if [[ -z "$disques" ]]; then
   printf '  Supports detectes : AUCUN disque\n'
   printf '    Controleur en mode RAID dans le firmware ? Le basculer en AHCI.\n\n'
 else
@@ -70,6 +85,8 @@ printf '  Autres commandes :\n'
 printf '      killbit --check    verifie sans rien effacer\n'
 printf '      killbit --help     liste les options\n'
 printf '      aide               reaffiche cet ecran\n'
+printf '      inventaire         configuration du poste : barrettes, disques,\n'
+printf '                         licence Windows du firmware, Wi-Fi\n'
 printf '      guide              revient au front guide (une seule question)\n'
 printf '  ----------------------------------------------------------------\n\n'
 printf '  ATTENTION : un effacement est IRREVERSIBLE.\n\n'

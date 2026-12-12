@@ -23,6 +23,13 @@ aide() {
   fi
 }
 
+# Configuration du poste : barrettes et emplacements memoire, nombre et nature
+# des disques, licence Windows du firmware, etat du Wi-Fi. Ne lit rien d'autre
+# que le materiel, n'efface rien.
+if [ -x /usr/local/sbin/killbit-inventaire.sh ]; then
+  alias inventaire='/usr/local/sbin/killbit-inventaire.sh'
+fi
+
 # Retour au front guidé après un passage par le shell, sans redémarrer le poste.
 if [ -x /usr/local/sbin/killbit-guide.sh ]; then
   alias guide='exec /usr/local/sbin/killbit-guide.sh'

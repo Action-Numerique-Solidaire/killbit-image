@@ -52,6 +52,7 @@ jobs:
             overlay/usr/local/sbin/killbit-session.sh \
             overlay/usr/local/sbin/killbit-guide.sh \
             overlay/usr/local/sbin/killbit-dns-netboot.sh \
+            overlay/usr/local/sbin/killbit-inventaire.sh \
             tests/boot-test.sh tests/front-test.sh tests/netboot-dns-test.sh
 
   build:
@@ -228,6 +229,15 @@ jobs:
           else
             echo "::error::micrologiciels iwlwifi absents : tout portable Intel sera declare sans Wi-Fi"; fail=1
           fi
+          # rfkill et iw ne reparent pas un Wi-Fi : ils permettent de constater
+          # sur le poste POURQUOI killbit le declare non operationnel — radio
+          # bloquee en logiciel ou par l_interrupteur materiel (rfkill), phy
+          # enregistre sans interface reseau (iw). Sans eux, le rapport de
+          # configuration perd sa section Wi-Fi utile.
+          for f in usr/sbin/rfkill usr/sbin/iw; do
+            if sudo test -x "/mnt/sq/$f"; then echo "  OK       $f"
+            else echo "::error::absent, plus rien pour diagnostiquer un Wi-Fi muet : $f"; fail=1; fi
+          done
 
           echo "--- la commande doit etre prete dans l_historique ---"
           if sudo grep -q 'killbit -i <id_du_poste> -u http' /mnt/sq/root/.bash_history; then
@@ -272,6 +282,40 @@ jobs:
           else
             echo "::error::le front ne controle plus le format de l_identifiant"; fail=1
           fi
+          echo "--- rapport de configuration du poste ---"
+          # Memoire, disques, licence Windows du firmware, Wi-Fi : lu avant
+          # chaque effacement, et ecrit en tete du journal du passage. Trois
+          # choses peuvent le rendre muet sans que rien n_echoue a la
+          # construction, d_ou ces trois controles.
+          inv=usr/local/sbin/killbit-inventaire.sh
+          if sudo test -x "/mnt/sq/$inv"; then echo "  OK       $inv"
+          else echo "::error::image sans rapport de configuration : $inv"; fail=1; fi
+          # La licence Windows OEM est dans la table ACPI MSDM : c_est la seule
+          # source, et elle survit a l_effacement. Si cette lecture disparait,
+          # l_atelier reconditionne des postes sans relever leur licence.
+          if sudo grep -q 'acpi/tables/MSDM' "/mnt/sq/$inv"; then
+            echo "  OK       licence Windows lue dans la table ACPI MSDM"
+          else
+            echo "::error::le rapport ne lit plus la licence Windows du firmware"; fail=1
+          fi
+          if sudo grep -q 'killbit-inventaire.sh' /mnt/sq/usr/local/sbin/killbit-guide.sh; then
+            echo "  OK       front : configuration affichee avant l_effacement"
+          else
+            echo "::error::le front n_affiche plus la configuration du poste"; fail=1
+          fi
+          # « script -a » et non « script » : le rapport est ecrit en tete du
+          # journal AVANT killbit, un script sans -a l_ecraserait.
+          if sudo grep -q 'script -a -q -e' /mnt/sq/usr/local/sbin/killbit-guide.sh; then
+            echo "  OK       journal : killbit ajoute a la suite du rapport"
+          else
+            echo "::error::le journal du passage ecrase le rapport de configuration"; fail=1
+          fi
+          if sudo grep -q "alias inventaire=" /mnt/sq/root/.bashrc; then
+            echo "  OK       commande « inventaire » en console"
+          else
+            echo "::error::la commande « inventaire » n_est plus definie"; fail=1
+          fi
+
           if sudo grep -q '^front=guide$' /mnt/sq/etc/killbit-image-release; then
             echo "  OK       front=guide declare dans /etc/killbit-image-release"
           else

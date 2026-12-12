@@ -182,6 +182,70 @@ répartissent ainsi : `iwlwifi` 96 Mo, `ath11k` 63 Mo, `ath10k` 19 Mo,
 `KILLBIT_WITH_WIFI=0` reconstruit l'image sans rien de tout cela, en sachant que
 tous les rapports porteront alors « wifi non opérationnel ».
 
+### Ce que « wifi non opérationnel » veut dire exactement
+
+Un Latitude 5590 démarré en PXE depuis le serveur BITS a été remonté « wifi non
+opérationnel » alors qu'une clé Ubuntu live y fait marcher le Wi-Fi. La
+question « que mesure killbit, au juste ? » a été tranchée par le
+désassemblage, puis par la mesure en machine virtuelle, cas par cas.
+
+Le binaire capture la sortie de `nmcli dev wifi list` et teste si elle est
+**vide** (`cmpq $0x0,0xc8(%rsp)`). Or `nmcli` imprime son en-tête de colonnes —
+126 octets — dès qu'**une interface sans fil existe**, quel que soit son état :
+
+| Situation du poste | `nmcli dev wifi list` | Verdict de killbit |
+|---|---|---|
+| Carte présente, associée | liste des réseaux | fonctionne |
+| Carte présente, aucun réseau en vue | en-tête seul, 126 octets | fonctionne |
+| Radio éteinte (`nmcli radio wifi off`) | en-tête seul | fonctionne |
+| Carte bloquée par `rfkill` (soft ou hard) | en-tête seul | fonctionne |
+| Carte non gérée par NetworkManager | en-tête seul | fonctionne |
+| **Aucune interface sans fil dans le noyau** | **rien** | **non opérationnel** |
+
+Le verdict ne porte donc pas sur l'état de la carte : il dit que **le noyau n'a
+enregistré aucune interface sans fil**. Deux hypothèses ont été écartées par la
+mesure :
+
+- le piège `ifupdown` du démarrage par le réseau — l'initramfs n'écrit une
+  entrée `manual` que pour les interfaces présentes à cet instant, et
+  l'initramfs de l'image ne contient **aucun** pilote sans fil (865 modules,
+  ni `iwlwifi`, ni `ath10k`, ni `cfg80211`) : un `wlan*` ne peut pas y figurer ;
+- un micrologiciel absent de l'image : `iwlwifi-8265`, `ath10k/QCA6174` hw2.1
+  et hw3.0 — les deux cartes possibles du 5590 — sont bien dans le squashfs.
+
+Restent, sur le poste lui-même : carte désactivée dans le firmware, pilote qui
+refuse d'initialiser la carte (un `board-2.bin` trop ancien pour une DW1820A
+expliquerait « Ubuntu marche, pas nous »), ou interface apparue après le
+passage de killbit. **Ces trois-là ne se tranchent que devant la machine**,
+d'où `rfkill` et `iw` dans l'image et la section Wi-Fi du rapport de
+configuration : `lspci -nnk` pour savoir si la carte est vue et par quel
+pilote, le journal du noyau pour le micrologiciel, `rfkill` pour les blocages,
+`iw dev` pour un `phy` enregistré sans interface réseau.
+
+Ces deux commandes ne **réparent** rien : elles rendent le défaut lisible sur
+place, ce qui n'était possible depuis aucune console de l'image.
+
+### Lire la licence Windows dans le firmware
+
+Depuis Windows 8, la clé OEM d'un poste est dans une table ACPI `MSDM`, que le
+noyau expose en `/sys/firmware/acpi/tables/MSDM` (mode `0400`, donc root).
+Structure vérifiée octet par octet sur une machine Dell :
+
+```
+0x00  en-tete ACPI standard, 36 octets  ("MSDM", longueur, OEMID "DELL", ...)
+0x24  structure SLS : version, reserve, type de donnee, reserve
+0x34  longueur de la donnee : 29
+0x38  la cle, 29 octets ASCII, sans fin de ligne : XXXXX-XXXXX-XXXXX-XXXXX-XXXXX
+```
+
+Le script lit la **longueur déclarée** plutôt que de supposer 29, puis vérifie
+le format avant d'afficher quoi que ce soit. Deux conséquences pour l'atelier :
+
+- la clé **survit à l'effacement**, puisqu'elle n'est pas sur le disque ;
+- un poste plus ancien n'a qu'une table `SLIC` — un marqueur OEM **sans clé**,
+  celle-ci étant sur l'étiquette collée. Le rapport le dit explicitement, pour
+  que l'étiquette soit relevée avant que la coque ne parte.
+
 ### Les prérequis sont déduits du binaire
 
 Rien n'a été deviné :
@@ -209,6 +273,7 @@ Les endpoints HTTPS trouvés dans les chaînes imposent le réseau et
 | `/etc/network` inexistant | `live-boot` affiche une erreur inquiétante au démarrage | Dossier vide dans l'overlay |
 | Trousseau Debian absent sur hôte Ubuntu | debootstrap échoue sur une erreur GPG peu claire | Détection précoce, message avec la commande qui corrige |
 | `set prefix` vers l'ISO dans le GRUB embarqué | **GRUB tombe sur son invite** : `configfile.mod not found`. L'ISO ne démarre pas en UEFI. | `search` seul ; `grub-mkstandalone` garde ses modules dans son memdisk |
+| Deux noyaux dans un chroot réutilisé | **ISO de 414 Mo au lieu de 323**. Après une montée de version de `linux-image-amd64`, l'ancien noyau reste installé : 108 Mo de modules, 42 Mo d'initramfs et son `vmlinuz`, embarqués dans le squashfs pour rien. Une construction neuve n'a qu'un noyau : la CI ne pouvait pas l'attraper. | Étape « Purge des noyaux surnuméraires », avant la régénération de l'initramfs : tout `linux-image-<version>` que `linux-image-amd64` ne tire pas est purgé |
 
 ---
 
@@ -220,12 +285,13 @@ racine du chroot.
 | Chemin | Rôle |
 |---|---|
 | `root/.bash_profile` | Charge d'abord `.bashrc` — bash ne le lit pas de lui-même pour un shell de connexion, et sans cela les consoles de secours n'auraient ni l'invite, ni `aide`, ni `guide`. Puis, sur `tty1` **uniquement**, enchaîne sur le front : `killbit-guide.sh` s'il est présent, sinon `startx` en mode navigateur, sinon l'accueil en texte. Le choix se fait sur la **présence des fichiers**, pas sur un drapeau de construction. Les autres consoles s'arrêtent avant et rendent un shell : c'est la sortie de secours. |
-| `root/.bashrc` | Invite (`killbit` en rouge vif, ce que le test du front cherche à l'écran), réglages d'historique, alias `aide` et `guide`. |
-| `root/.bash_history` | **Généré par le script**, pas présent dans l'overlay : il dérive de `KILLBIT_REPORT_URL`, pour que l'écran d'accueil et l'historique ne puissent pas diverger. Dernière ligne = première flèche vers le haut. |
+| `root/.bashrc` | Invite (`killbit` en rouge vif, ce que le test du front cherche à l'écran), réglages d'historique, alias `aide`, `guide` et `inventaire`. |
+| `root/.bash_history` | **Généré par le script**, pas présent dans l'overlay : il dérive de `KILLBIT_REPORT_URL`, pour que l'écran d'accueil et l'historique ne puissent pas diverger. Dernière ligne = première flèche vers le haut (`guide`), avant-dernière = la commande d'effacement. `inventaire` est volontairement placé **avant** elle, pour ne pas décaler ce geste-là. |
 | `root/.xinitrc` | Mode navigateur uniquement, et **sans gestionnaire de fenêtres**. Retiré de l'image en mode console, pour que le chemin de démarrage reste sans ambiguïté. |
 | `usr/local/sbin/killbit-session.sh` | Écran d'accueil en texte : identité de l'image, réseau, supports, commande à lancer. Puis un shell interactif. `--aide-seule` pour le réafficher. |
 | `usr/local/sbin/killbit-guide.sh` | Front ncurses (`dialog`) : saisie de l'identifiant, récapitulatif en décompte, `killbit --yes`, journal dans `/var/log/killbit/`. Rappelle `Ctrl+Alt+F2` dans la bordure basse de chaque boîte. |
 | `etc/systemd/system/killbit-ready.service` | Émet `KILLBIT-IMAGE-READY` sur la console série. C'est ce que le test d'amorçage attend. |
+| `usr/local/sbin/killbit-inventaire.sh` | Rapport de configuration lu **avant** l'effacement : mémoire emplacement par emplacement (`dmidecode -t 17`), disques avec leur nature, licence Windows OEM du firmware (table ACPI `MSDM`, sinon marqueur `SLIC`), section Wi-Fi (`lspci`, `rfkill`, `nmcli`, `iw`, journal du noyau), adresses IP. `--resume` en rend les quatre lignes du récapitulatif, `--disques` la liste des supports, `--licence` la seule licence. Ne lit que le matériel, n'écrit rien. |
 | `usr/local/sbin/killbit-dns-netboot.sh` | Donne à `systemd-resolved` le DNS reçu en DHCP par l'initramfs quand le poste a démarré par le réseau. Sans lui, un poste en PXE/NFS ne résout plus aucun nom. |
 | `etc/systemd/system/killbit-dns-netboot.service` | Lance le précédent, conditionné à la présence de `/run/net-*.conf`, avant le marqueur de disponibilité et avant les consoles. |
 | `etc/network/` | Dossier vide, voir le tableau des pièges. |

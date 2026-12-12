@@ -116,6 +116,21 @@ PACKAGES=(
   # cap_net_raw), il s'appuie sur net.ipv4.ping_group_range. Sans conséquence
   # ici, où les consoles sont connectées en root — vérifié, « ping -c1 » répond.
   iputils-ping bind9-dnsutils
+  # diagnostic sans fil. Demandés après le Latitude 5590 de l'atelier, remonté
+  # « wifi non opérationnel » alors qu'une clé Ubuntu live y fait marcher le
+  # Wi-Fi. À dire franchement : ces deux commandes ne RÉPARENT rien. killbit
+  # conclut « non opérationnel » quand « nmcli dev wifi list » ne rend rien, et
+  # cette sortie n'est vide que s'il n'existe aucune interface sans fil (mesuré
+  # en VM : dès qu'une carte est là, nmcli imprime son en-tête, radio éteinte,
+  # carte non gérée ou bloquée par rfkill). Débloquer une radio ne ferait donc
+  # pas basculer le verdict — il n'y a pas de carte du tout à ce stade. Ce qui
+  # manquait, c'était de pouvoir le CONSTATER sur place : rfkill dit si une
+  # radio est bloquée en logiciel ou par l'interrupteur matériel, iw si le
+  # noyau a enregistré un périphérique phy sans interface réseau. Les deux
+  # alimentent la section Wi-Fi du rapport de configuration.
+  # Coût mesuré dans ce chroot : 2 paquets, aucune dépendance nouvelle,
+  # 150 ko de .deb, 431 Kio installés.
+  rfkill iw
   # système live
   # systemd-sysv est INDISPENSABLE : il fournit /sbin/init. Avec --variant=minbase
   # et --no-install-recommends il n'est pas tiré, et le noyau panique au
@@ -381,6 +396,29 @@ CTRL
   ' _ "${BUILD_DEPS_KILLBIT[@]}"
 fi
 
+# Un chroot réutilisé d'une construction à l'autre garde l'ANCIEN noyau quand
+# linux-image-amd64 passe à une nouvelle version : les deux restent installés,
+# avec leurs modules (108 Mo chacun), leurs initramfs (42 Mo) et leurs vmlinuz,
+# et le squashfs embarque les deux. Mesuré : 414 Mo d'ISO au lieu de 323, pour
+# un noyau dont rien ne démarre jamais. Une construction neuve n'a qu'un noyau
+# et ne voit donc pas le problème — c'est la raison pour laquelle la CI ne
+# l'aurait pas attrapé. On ne garde que celui que tire linux-image-amd64.
+log "Purge des noyaux surnuméraires"
+# shellcheck disable=SC2016  # quotes simples voulues : ce script s'evalue dans
+# le chroot, et les « ${...} » sont des formats pour dpkg-query, pas des
+# variables de l'hote.
+in_chroot /bin/bash -c '
+  garde="$(dpkg-query -W -f="\${Depends}" linux-image-amd64 2>/dev/null \
+    | tr "," "\n" | grep -o "linux-image-[0-9][^ ]*" | head -1)"
+  [ -n "$garde" ] || { echo "  noyau a garder indetermine, rien a purger"; exit 0; }
+  echo "  noyau garde : $garde"
+  for p in $(dpkg-query -W -f="\${Package}\n" "linux-image-[0-9]*" 2>/dev/null); do
+    case "$p" in "$garde"*) continue ;; esac
+    echo "  purge : $p"
+    apt-get purge -y "$p" || exit 1
+  done
+'
+
 # live-boot doit être présent avant la génération de l'initramfs pour que ses
 # hooks y soient inclus ; on régénère quel que soit l'ordre choisi par apt.
 log "Régénération de l'initramfs avec le support live-boot"
@@ -410,6 +448,11 @@ chmod 0755 "$CHROOT/usr/local/sbin/killbit-session.sh"
 # saisie.
 chmod 0755 "$CHROOT/usr/local/sbin/killbit-guide.sh"
 chmod 0755 "$CHROOT/usr/local/sbin/killbit-dns-netboot.sh"
+# Rapport de configuration : memoire (barrettes et emplacements), disques
+# (nombre et nature), licence Windows du firmware (table ACPI MSDM), etat du
+# Wi-Fi. Appele par le front avant chaque effacement, et par la commande
+# « inventaire » en console.
+chmod 0755 "$CHROOT/usr/local/sbin/killbit-inventaire.sh"
 
 # Historique pré-rempli : la commande d'effacement est alors accessible d'une
 # seule flèche vers le haut, ce qui évite de la retaper — URL comprise — sur
@@ -421,9 +464,14 @@ chmod 0755 "$CHROOT/usr/local/sbin/killbit-dns-netboot.sh"
 # Le shell n'est qu'un detour dans cette image : la DERNIERE ligne, celle que
 # ramene la premiere fleche vers le haut, est donc « guide », le retour au
 # front, et non une commande d'effacement a completer.
+# « inventaire » est place AVANT la commande d'effacement : la premiere fleche
+# ramene « guide », la DEUXIEME la commande d'effacement — c'est ce que dit la
+# documentation, et ce que l'atelier a dans les doigts. Une entree de plus
+# entre les deux aurait decale ce geste-la.
 cat > "$CHROOT/root/.bash_history" <<EOF
 killbit --help
 killbit --check
+inventaire
 killbit -i <id_du_poste> -u $KILLBIT_REPORT_URL
 guide
 EOF

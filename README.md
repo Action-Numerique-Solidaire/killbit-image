@@ -47,8 +47,9 @@ sha256sum -c killbit-live.iso.sha256
 
 Le poste démarre directement sur un front en texte plein écran. L'opérateur
 saisit l'identifiant qui figure sur l'étiquette QRcode, et c'est **le seul geste
-demandé** : le front affiche alors un récapitulatif — identifiant, serveur de
-remontée, adresse réseau, et **la liste des disques qui vont être effacés** —
+demandé** : le front affiche alors un récapitulatif — identifiant, **modèle,
+mémoire, licence Windows et état du Wi-Fi**, serveur de remontée, adresse
+réseau, et **la liste des disques qui vont être effacés**, avec leur nature —
 pendant **8 secondes**, décompte à l'écran, puis l'effacement part de lui-même.
 
 Aucune confirmation n'est attendue : killbit est appelé avec `--yes` et ne
@@ -57,8 +58,23 @@ pendant le décompte annule ; `Entrée` le raccourcit. La sortie de killbit est
 journalisée dans `/var/log/killbit/`.
 
 Si aucun disque n'est visible, le front le dit et ne propose pas d'effacer.
-Le menu de fin enchaîne sur le poste suivant, un shell, l'extinction ou le
-redémarrage.
+Le menu de fin enchaîne sur le poste suivant, le rapport de configuration, un
+shell, l'extinction ou le redémarrage.
+
+### Le rapport de configuration
+
+Avant d'écrire le premier octet, l'image lit la configuration du poste et
+l'écrit **en tête du journal du passage** : modèle et numéro de série, une
+ligne par **emplacement mémoire** (taille, type, fréquence, et ceux qui sont
+libres), une ligne par disque avec sa **nature** (NVMe, SSD SATA, plateaux),
+l'état détaillé du Wi-Fi, et la **licence Windows OEM inscrite dans le
+firmware** — table ACPI `MSDM`, que l'effacement ne détruit pas, ou marqueur
+`SLIC` d'un poste dont la clé n'est que sur son étiquette. Quatre lignes de
+résumé s'affichent dans le récapitulatif ; la commande `inventaire` rend le
+rapport complet depuis une console.
+
+Ce rapport ne part pas au serveur : celui que killbit envoie est composé par le
+binaire, auquel l'image ne peut rien ajouter.
 
 ## Reprendre la main en ligne de commande
 
@@ -78,8 +94,9 @@ de saisie, et « Shell » dans le menu de fin de passage. La commande `guide`
 ramène au front depuis n'importe quelle console.
 
 La console rend un shell root. La commande `aide` y affiche l'écran d'accueil —
-identité de l'image, état réseau, supports détectés, commande à lancer —
-recalculé au moment où on le demande :
+identité de l'image, état réseau, configuration du poste, supports détectés,
+commande à lancer —, recalculé au moment où on le demande, et `inventaire` le
+rapport de configuration complet :
 
 ```
 killbit -i <id_du_poste> -u https://actionnumeriquesolidaire.org
@@ -179,6 +196,12 @@ embarque bien les applets, mais le paquet Debian ne pose aucun lien vers elles :
 aucune des deux n'était dans le `PATH`. Coût mesuré : 13 paquets, 8,3 Mo
 installés, 2,8 Mo de `.deb`.
 
+S'y ajoutent depuis la `v0.4.0` `rfkill` et `iw` (2 paquets, 431 Kio) : ils ne
+réparent aucun Wi-Fi, ils permettent de **constater** sur le poste pourquoi
+killbit le déclare non opérationnel — radio bloquée en logiciel ou par
+l'interrupteur matériel, `phy` enregistré sans interface réseau. Ils
+alimentent la section Wi-Fi du rapport de configuration.
+
 ### Les dépendances que killbit réclame lui-même
 
 Le binaire porte sa propre liste `REQUIRED_PACKAGES`, la contrôle au démarrage
@@ -239,17 +262,19 @@ Les paquets sont installés **sans recommandations**.
 
 ## Résultat mesuré
 
-| | Image d'origine | Après minimisation | + Wi-Fi | + chaîne de compilation (`v0.2.0`) | `v0.3.0` | **Aujourd'hui (`v0.3.1`)** |
-|---|---|---|---|---|---|---|
-| ISO publiée | 522 Mo | 233 Mo | 338 Mo | 426 Mo | 320 Mo | **323 Mo** |
-| Système embarqué sur disque | — | 450 Mo | 690 Mo | 1 129 Mo | 690 Mo | 698 Mo |
-| Paquets installés dans l'image | — | 209 | 221 | 310 | 225 | 238 |
-| Construction à froid | — | 184 s | 225 s | — | 212 s | — |
-| Amorçage jusqu'au marqueur | — | ~6 s | ~5,5 s | — | ~5,5 s de temps noyau | ~5,5 s |
+| | Image d'origine | Après minimisation | + Wi-Fi | + chaîne de compilation (`v0.2.0`) | `v0.3.0` | `v0.3.1` | **Aujourd'hui (`v0.4.0`)** |
+|---|---|---|---|---|---|---|---|
+| ISO publiée | 522 Mo | 233 Mo | 338 Mo | 426 Mo | 320 Mo | 323 Mo | **323 Mo** |
+| Système embarqué sur disque | — | 450 Mo | 690 Mo | 1 129 Mo | 690 Mo | 698 Mo | 699 Mo |
+| Paquets installés dans l'image | — | 209 | 221 | 310 | 225 | 238 | 240 |
+| Construction à froid | — | 184 s | 225 s | — | 212 s | — | — |
+| Amorçage jusqu'au marqueur | — | ~6 s | ~5,5 s | — | ~5,5 s de temps noyau | ~5,5 s | ~5,5 s |
 
-Les 3 Mio d'écart entre les deux dernières colonnes sont `ping` et `nslookup`
+Les 3 Mio pris entre la `v0.3.0` et la `v0.3.1` sont `ping` et `nslookup`
 (13 paquets, 8,3 Mo installés) : le prix de pouvoir poser un diagnostic réseau
-depuis le poste lui-même.
+depuis le poste lui-même. La `v0.4.0` ajoute `rfkill` et `iw` (2 paquets,
+431 Kio) et le rapport de configuration, qui ne coûte que son script : l'ISO
+ne bouge pas.
 
 Les 106 Mo repris entre les deux dernières colonnes viennent de deux endroits,
 chacun mesuré sur le même chroot :
