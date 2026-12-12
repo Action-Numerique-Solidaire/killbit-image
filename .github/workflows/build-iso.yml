@@ -53,7 +53,21 @@ jobs:
             overlay/usr/local/sbin/killbit-guide.sh \
             overlay/usr/local/sbin/killbit-dns-netboot.sh \
             overlay/usr/local/sbin/killbit-inventaire.sh \
-            tests/boot-test.sh tests/front-test.sh tests/netboot-dns-test.sh
+            overlay/usr/local/sbin/killbit-bits.sh \
+            tests/boot-test.sh tests/front-test.sh tests/netboot-dns-test.sh \
+            tests/bits-etat-test.sh
+
+  # Test fonctionnel de la remontee d'etat vers BITS : un faux serveur en
+  # python sur la boucle locale, aucune image, aucune machine virtuelle. Il
+  # tourne donc en parallele de la construction, et rend son verdict en
+  # quelques secondes. Ce qu'il garde : la remontee ne doit JAMAIS gener un
+  # effacement — pas d'envoi sans « bits_serveur= », code de retour toujours
+  # nul, et rien qui depasse le delai de curl.
+  remontee-bits:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tests/bits-etat-test.sh
 
   build:
     runs-on: ubuntu-24.04
@@ -310,6 +324,31 @@ jobs:
           else
             echo "::error::le journal du passage ecrase le rapport de configuration"; fail=1
           fi
+          echo "--- remontee d_etat vers le serveur BITS ---"
+          bts=usr/local/sbin/killbit-bits.sh
+          if sudo test -x "/mnt/sq/$bts"; then echo "  OK       $bts"
+          else echo "::error::image sans remontee d_etat BITS : $bts"; fail=1; fi
+          # Sans cet en-tete le serveur BITS repond 403 et rien n_arrive dans
+          # son onglet « Postes ».
+          if sudo grep -q 'X-BITS-Requete: 1' "/mnt/sq/$bts"; then
+            echo "  OK       en-tete X-BITS-Requete pose par la remontee"
+          else
+            echo "::error::la remontee n_envoie plus X-BITS-Requete : BITS repondra 403"; fail=1
+          fi
+          # Le parametre vient de la ligne du noyau : sans cette lecture, la
+          # remontee ne sait pas ou envoyer, et un poste sur cle USB se mettrait
+          # a parler a un serveur qui n_est pas le sien.
+          if sudo grep -q 'bits_serveur=' "/mnt/sq/$bts"; then
+            echo "  OK       adresse du serveur lue sur la ligne du noyau"
+          else
+            echo "::error::la remontee ne lit plus bits_serveur= dans /proc/cmdline"; fail=1
+          fi
+          if sudo grep -q 'killbit-bits.sh' /mnt/sq/usr/local/sbin/killbit-guide.sh; then
+            echo "  OK       front : etat remonte a BITS pendant le passage"
+          else
+            echo "::error::le front ne remonte plus l_etat du poste a BITS"; fail=1
+          fi
+
           if sudo grep -q "alias inventaire=" /mnt/sq/root/.bashrc; then
             echo "  OK       commande « inventaire » en console"
           else

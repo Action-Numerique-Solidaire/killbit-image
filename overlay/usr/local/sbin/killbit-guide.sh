@@ -26,6 +26,42 @@ ACCUEIL_TEXTE=/usr/local/sbin/killbit-session.sh
 # complete est ecrite en tete du journal du passage. Le front reste utilisable
 # si le fichier manque — une image plus ancienne, par exemple.
 INVENTAIRE=/usr/local/sbin/killbit-inventaire.sh
+# Remontee d'etat vers le serveur BITS, pour son onglet « Postes ». N'a d'effet
+# que sur un poste demarre par le reseau DEPUIS BITS : c'est son menu PXE qui
+# ajoute « bits_serveur= » a la ligne du noyau. Partout ailleurs — cle USB,
+# autre serveur — le script sort aussitot sans rien envoyer.
+#
+# Tous les envois sont muets, et tous sauf le dernier partent en arriere-plan :
+# un serveur BITS eteint ou lent ne doit ni retarder ni interrompre un
+# effacement. Le dernier est attendu (5 s au pire) parce que c'est celui qui
+# porte le resultat, et que l'operateur peut eteindre le poste juste apres.
+BITS=/usr/local/sbin/killbit-bits.sh
+bits() {
+  [[ -x "$BITS" ]] || return 0
+  "$BITS" "$@" >/dev/null 2>&1 &
+}
+bits_attendu() {
+  [[ -x "$BITS" ]] || return 0
+  "$BITS" "$@" >/dev/null 2>&1
+}
+
+# Pendant l'effacement, killbit a la console : on ne peut rien lui demander.
+# Le seul etat observable est ce qu'il ECRIT, et le journal du passage le
+# recoit en direct. On en relit la fin toutes les 20 secondes pour en tirer
+# le support en cours et un pourcentage, s'il en affiche un. Rien n'est
+# invente : sans pourcentage lisible, le champ est omis, et BITS n'affiche
+# alors pas de barre plutot qu'une barre fausse.
+bits_suivi() {
+  local id="$1" journal="$2" queue dev pct
+  while :; do
+    sleep 20
+    queue="$(tail -c 8192 "$journal" 2>/dev/null | tr -d '\r')"
+    dev="$(printf '%s' "$queue" | grep -oE '/dev/[a-z]+[0-9a-z]*' | tail -1)"
+    pct="$(printf '%s' "$queue" | grep -oE '[0-9]{1,3}(\.[0-9]+)?[[:space:]]*%' \
+      | tail -1 | grep -oE '^[0-9]{1,3}')"
+    bits_attendu "$id" "Effacement${dev:+ $dev}" "${pct:-}"
+  done
+}
 # Rappel affiche dans la bordure basse de chaque boite de dialogue. Ctrl+Alt+F2
 # bascule sur une console deja connectee en root : c'est la seule sortie qui
 # fonctionne aussi pendant que killbit ecrit, puisqu'elle ne passe pas par
@@ -202,7 +238,7 @@ configuration_textbox() {
 }
 
 effacer() {
-  local id="$1" rc horodatage journal
+  local id="$1" rc horodatage journal suivi
   horodatage="$(date -u '+%Y%m%dT%H%M%SZ')"
   journal="$LOGDIR/$id-$horodatage.log"
   mkdir -p "$LOGDIR"
@@ -214,6 +250,10 @@ effacer() {
   # sorte qu'il se comporte comme sur une console tout en etant journalise. Un
   # simple « | tee » lui presenterait un tuyau a la place d'un terminal.
   clear
+  # L'etat du Wi-Fi part avec l'inventaire : c'est la mesure de killbit qui a
+  # amene l'atelier a douter de l'image, elle a sa place dans l'historique du
+  # poste cote BITS.
+  bits "$id" "Inventaire" 5 "Wi-Fi : $([[ -x "$INVENTAIRE" ]] && "$INVENTAIRE" --wifi)"
   # Le rapport de configuration est ecrit EN TETE du journal, avant le premier
   # octet efface : passe l'effacement, la licence Windows du firmware se relit
   # encore (elle est dans une table ACPI) mais les partitions Windows, elles,
@@ -225,8 +265,18 @@ effacer() {
   fi
   printf '== killbit -i %s -u %s --yes\n' "$id" "$report_url"
   printf '== journal : %s\n\n' "$journal"
+  bits "$id" "Effacement" 10
+  bits_suivi "$id" "$journal" >/dev/null 2>&1 &
+  suivi=$!
   script -a -q -e -c "killbit -i '$id' -u '$report_url' --yes" "$journal"
   rc=$?
+  kill "$suivi" 2>/dev/null
+  wait "$suivi" 2>/dev/null
+  if [[ "$rc" -eq 0 ]]; then
+    bits_attendu "$id" "Termine" 100 "killbit a rendu le code 0" "succès"
+  else
+    bits_attendu "$id" "Termine" "" "killbit a rendu le code $rc" "échec"
+  fi
   printf '\n== killbit a rendu le code %s\n' "$rc"
   printf '== Appuyer sur Entree pour revenir au menu.\n'
   read -r _
@@ -252,6 +302,7 @@ du poste : le basculer en AHCI, puis redemarrer." 11 70
   # maintenant », et non nul sur Echap et « Annuler » : l'effacement part donc
   # sans intervention, et seul un geste explicite l'empeche.
   if [[ "$DELAI_AVANT_EFFACEMENT" -gt 0 ]]; then
+    bits "$ID" "Recapitulatif" 0
     dlg --title "ATTENTION -- effacement irreversible" \
       --ok-label "Effacer maintenant" --cancel-label "Annuler" \
       --pause "\
@@ -265,7 +316,7 @@ $(printf '%s\n' "$liste" | sed 's/^/  /')
 
 Cette operation est IRREVERSIBLE. Echap ou « Annuler » l'arrete
 pendant le decompte ; ensuite plus rien ne l'interrompt." 24 74 \
-      "$DELAI_AVANT_EFFACEMENT" || continue
+      "$DELAI_AVANT_EFFACEMENT" || { bits "$ID" "Annulé par l'opérateur"; continue; }
   fi
 
   effacer "$ID" || true

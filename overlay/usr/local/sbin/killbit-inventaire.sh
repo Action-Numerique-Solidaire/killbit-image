@@ -22,6 +22,7 @@
 #   killbit-inventaire.sh --resume     les quelques lignes du recapitulatif
 #   killbit-inventaire.sh --disques    la liste des supports, lisible
 #   killbit-inventaire.sh --licence    la licence Windows seule
+#   killbit-inventaire.sh --wifi       l'etat du Wi-Fi en une ligne
 #
 # Aucune ecriture, aucun effacement : ce script ne fait que lire.
 set -uo pipefail
@@ -366,6 +367,7 @@ case "${1:-}" in
   --resume)  resume ;;
   --disques) disques_liste ;;
   --licence) licence_windows; printf '\n' ;;
+  --wifi)    wifi_resume; printf '\n' ;;
   ''|--complet) complet ;;
-  *) printf 'Usage : %s [--complet|--resume|--disques|--licence]\n' "${0##*/}" >&2; exit 2 ;;
+  *) printf 'Usage : %s [--complet|--resume|--disques|--licence|--wifi]\n' "${0##*/}" >&2; exit 2 ;;
 esac

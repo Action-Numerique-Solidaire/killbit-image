@@ -453,6 +453,10 @@ chmod 0755 "$CHROOT/usr/local/sbin/killbit-dns-netboot.sh"
 # Wi-Fi. Appele par le front avant chaque effacement, et par la commande
 # « inventaire » en console.
 chmod 0755 "$CHROOT/usr/local/sbin/killbit-inventaire.sh"
+# Remontee d'etat au serveur BITS. Sans « bits_serveur= » sur la ligne du
+# noyau — donc partout sauf sur un poste demarre par le reseau depuis BITS —
+# ce script sort aussitot sans rien envoyer.
+chmod 0755 "$CHROOT/usr/local/sbin/killbit-bits.sh"
 
 # Historique pré-rempli : la commande d'effacement est alors accessible d'une
 # seule flèche vers le haut, ce qui évite de la retaper — URL comprise — sur

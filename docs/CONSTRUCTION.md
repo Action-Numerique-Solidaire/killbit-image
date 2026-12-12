@@ -225,6 +225,43 @@ pilote, le journal du noyau pour le micrologiciel, `rfkill` pour les blocages,
 Ces deux commandes ne **réparent** rien : elles rendent le défaut lisible sur
 place, ce qui n'était possible depuis aucune console de l'image.
 
+### Remonter l'état du poste à BITS, sans jamais gêner l'effacement
+
+L'interface web de BITS affiche les postes qu'elle a démarrés ; elle ne savait
+rien de ce qu'ils faisaient une fois Killbit lancé. L'image le lui dit
+désormais, et toute la conception tient dans une contrainte : **l'effacement
+prime sur la remontée**, toujours.
+
+- `killbit-bits.sh` rend **toujours** 0 et n'écrit jamais sur la sortie
+  standard — il est appelé depuis un front qui dessine un écran, et depuis une
+  console que killbit occupe ;
+- tous les envois partent en arrière-plan, **sauf le dernier** : celui qui
+  porte `resultat`, attendu au plus 5 secondes, parce que l'opérateur peut
+  éteindre le poste juste après ;
+- l'adresse vient de la ligne du noyau, qui n'est pas une source sûre : elle
+  est confrontée à `^https?://[A-Za-z0-9._~-]+(:[0-9]{1,5})?(/…)?$` avant tout
+  usage, et l'identifiant est nettoyé de ce que l'API refuse plutôt que
+  d'envoyer une requête vouée à un 400 ;
+- **la progression n'est pas inventée.** Pendant l'effacement, killbit tient la
+  console : le seul état observable est ce qu'il écrit, et le journal du
+  passage le reçoit en direct (`script -a`). Un suiveur en relit la fin toutes
+  les 20 secondes et en tire le support en cours et un pourcentage **s'il y en
+  a un**. Sans pourcentage lisible, le champ est omis : BITS n'affiche alors
+  pas de barre, ce qui vaut mieux qu'une barre fausse sur une opération
+  irréversible.
+
+Les étapes envoyées : `Recapitulatif` pendant le décompte (et `Annulé par
+l'opérateur` si `Echap` l'arrête), `Inventaire` — avec l'état du Wi-Fi en
+message, puisque c'est la mesure qui a fait douter de l'image —, `Effacement`
+puis `Effacement /dev/…` toutes les 20 secondes, et `Termine` avec `succès` ou
+`échec` selon le code rendu par killbit.
+
+`tests/bits-etat-test.sh` tient tout cela : faux serveur BITS en python sur la
+boucle locale, pas d'image, pas de machine virtuelle, verdict en quelques
+secondes. Il vérifie aussi l'inverse de la fonction — qu'**aucune** requête ne
+part sans `bits_serveur=`, ni vers une adresse mal formée — et que le script
+rend la main immédiatement quand le serveur est mort.
+
 ### Lire la licence Windows dans le firmware
 
 Depuis Windows 8, la clé OEM d'un poste est dans une table ACPI `MSDM`, que le
@@ -292,6 +329,7 @@ racine du chroot.
 | `usr/local/sbin/killbit-guide.sh` | Front ncurses (`dialog`) : saisie de l'identifiant, récapitulatif en décompte, `killbit --yes`, journal dans `/var/log/killbit/`. Rappelle `Ctrl+Alt+F2` dans la bordure basse de chaque boîte. |
 | `etc/systemd/system/killbit-ready.service` | Émet `KILLBIT-IMAGE-READY` sur la console série. C'est ce que le test d'amorçage attend. |
 | `usr/local/sbin/killbit-inventaire.sh` | Rapport de configuration lu **avant** l'effacement : mémoire emplacement par emplacement (`dmidecode -t 17`), disques avec leur nature, licence Windows OEM du firmware (table ACPI `MSDM`, sinon marqueur `SLIC`), section Wi-Fi (`lspci`, `rfkill`, `nmcli`, `iw`, journal du noyau), adresses IP. `--resume` en rend les quatre lignes du récapitulatif, `--disques` la liste des supports, `--licence` la seule licence. Ne lit que le matériel, n'écrit rien. |
+| `usr/local/sbin/killbit-bits.sh` | Remontée d'état au serveur BITS (`POST <bits_serveur>/api/postes/etat`, en-tête `X-BITS-Requete: 1`). L'adresse est lue sur la ligne du noyau (`bits_serveur=`, posé par le menu PXE de BITS) et validée avant usage ; absente, le script sort aussitôt. Rend **toujours** 0, ne parle jamais sur la sortie standard, `curl -m 5` : il ne peut ni bloquer ni ralentir un effacement. `KILLBIT_BITS_CMDLINE` permet de le tester hors d'un poste réel. |
 | `usr/local/sbin/killbit-dns-netboot.sh` | Donne à `systemd-resolved` le DNS reçu en DHCP par l'initramfs quand le poste a démarré par le réseau. Sans lui, un poste en PXE/NFS ne résout plus aucun nom. |
 | `etc/systemd/system/killbit-dns-netboot.service` | Lance le précédent, conditionné à la présence de `/run/net-*.conf`, avant le marqueur de disponibilité et avant les consoles. |
 | `etc/network/` | Dossier vide, voir le tableau des pièges. |

@@ -151,6 +151,18 @@ Il contient :
 | Wi-Fi | le verdict que killbit va remonter, les cartes vues par le noyau, `rfkill`, `nmcli`, `iw`, et les lignes du journal du noyau sur les pilotes sans fil |
 | Réseau | les adresses IP obtenues |
 
+### Sur un poste démarré par le réseau depuis BITS
+
+Depuis la `v0.4.1`, l'avancement du poste s'affiche tout seul dans l'onglet
+« Postes » de l'interface web de BITS : récapitulatif, inventaire, effacement
+support par support, puis le résultat. **Rien à faire** — c'est le menu PXE de
+BITS qui indique à l'image où envoyer. Sur une clé USB, rien n'est envoyé.
+
+Si le serveur BITS ne répond pas, **l'effacement se poursuit normalement** :
+la remontée est bornée à 5 secondes par envoi et ne peut ni l'interrompre ni le
+ralentir. Un poste absent de l'onglet « Postes » n'est donc pas un poste dont
+l'effacement a échoué : c'est le journal du passage, sur le poste, qui fait foi.
+
 ### La licence Windows
 
 Depuis Windows 8, un poste vendu avec Windows porte sa clé **dans le

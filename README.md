@@ -146,6 +146,30 @@ et `curl` répond « Could not resolve host » ; avec, le nom se résout et HTTP
 rend `200`. `tests/netboot-dns-test.sh` refait ce labo et rend un verdict ;
 détail dans [docs/CONSTRUCTION.md](docs/CONSTRUCTION.md).
 
+### L'état du poste remonte à BITS
+
+Depuis la `v0.4.1`, un poste démarré par le réseau **depuis BITS** fait suivre
+son avancement à l'onglet « Postes » de son interface web : inventaire,
+récapitulatif, effacement support par support, résultat final. Rien à régler —
+c'est le menu PXE de BITS qui ajoute `bits_serveur=http://<adresse>` à la ligne
+du noyau, et l'image s'en sert. **Sans ce paramètre — clé USB, autre serveur —
+rien n'est envoyé.**
+
+Trois garde-fous, parce qu'une remontée d'état ne doit jamais peser sur un
+effacement :
+
+- `curl` est borné à 5 secondes, et tous les envois sauf le dernier partent en
+  arrière-plan. Un serveur BITS éteint, lent ou qui refuse la requête ne change
+  rien à ce que fait killbit ;
+- l'adresse lue sur la ligne du noyau doit avoir la forme attendue
+  (`http(s)://` et rien d'exotique), sans quoi elle est ignorée ;
+- **la progression n'est jamais inventée** : elle n'est envoyée que lorsque
+  killbit affiche réellement un pourcentage. Sinon le champ est omis, et BITS
+  n'affiche pas de barre plutôt qu'une barre fausse.
+
+`tests/bits-etat-test.sh` vérifie tout cela contre un faux serveur BITS, sans
+image ni machine virtuelle, et tourne à chaque passage de la CI.
+
 ## Construire localement
 
 ```bash
