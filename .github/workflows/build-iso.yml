@@ -427,6 +427,20 @@ jobs:
           st=$(sudo dpkg-query --admindir=/mnt/sq/var/lib/dpkg -W -f='${Status}' systemd-timesyncd 2>/dev/null || true)
           if [ "$st" = "install ok installed" ]; then echo "  OK       paquet systemd-timesyncd"
           else echo "::error::paquet systemd-timesyncd absent : $st"; fail=1; fi
+          # Sur un reseau PXE ferme, le pool Debian est hors d_atteinte : le
+          # seul serveur de temps joignable est celui qui a servi l_amorcage.
+          # NetworkManager ne porte pas l_option DHCP 42 jusqu_a timesyncd, le
+          # poste ne l_apprendra donc que par ce mode-la.
+          if sudo grep -q 'killbit-horloge.sh --ntp' /mnt/sq/etc/systemd/system/killbit-horloge.service; then
+            echo "  OK       serveur de temps pris sur bits_serveur="
+          else
+            echo "::error::l_unite d_horloge ne configure plus le serveur de temps de BITS"; fail=1
+          fi
+          if sudo grep -q 'FallbackNTP' "/mnt/sq/$hor"; then
+            echo "  OK       pool Debian conserve derriere le serveur de BITS"
+          else
+            echo "::error::le pool Debian n_est plus garde en repli : un serveur BITS muet priverait le poste d_heure"; fail=1
+          fi
           # L_heure figure dans le rapport lu avant chaque effacement : c_est
           # ce qui rend la panne visible a l_atelier au lieu d_etre muette.
           if sudo grep -q 'killbit-horloge.sh' "/mnt/sq/$inv"; then

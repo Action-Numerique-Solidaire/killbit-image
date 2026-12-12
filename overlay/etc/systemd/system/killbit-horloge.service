@@ -15,7 +15,7 @@
 # virtuelle : « Ordering cycle found, skipping systemd-timesyncd.service » —
 # l'image perdait le NTP sans un mot, et il ne restait que le plancher.
 [Unit]
-Description=Plancher de l'horloge du poste sur la date de construction de l'image
+Description=Heure du poste : plancher sur la date de l'image, puis serveur de temps
 After=local-fs.target
 Before=killbit-ready.service getty.target NetworkManager.service
 
@@ -23,6 +23,11 @@ Before=killbit-ready.service getty.target NetworkManager.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/killbit-horloge.sh --plancher
+# Puis le serveur de temps : sur un poste amorcé par le réseau, celui qui a
+# servi l'amorçage. timesyncd a déjà démarré (sysinit.target), donc ce second
+# passage écrit sa surcharge dans /run et le relance. Sans « bits_serveur= »
+# sur la ligne du noyau — clé USB —, il ne fait rien et rend 0.
+ExecStart=/usr/local/sbin/killbit-horloge.sh --ntp
 StandardOutput=journal+console
 StandardError=journal+console
 

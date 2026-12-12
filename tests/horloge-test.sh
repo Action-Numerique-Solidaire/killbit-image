@@ -141,9 +141,71 @@ verifie_contient "rapport complet : l heure systeme" "$complet" "heure systeme"
 verifie_contient "rapport complet : la date de construction" "$complet" "image construite le"
 verifie_contient "rapport complet : la consequence pour killbit" "$complet" "code 1"
 
+# --- le serveur de temps pris sur la ligne du noyau -------------------------
+# Un poste amorce en PXE sur un reseau ferme n_a aucun pool Debian joignable :
+# le seul serveur de temps qui reponde est celui qui lui a servi l_amorcage.
+# Quatre fautes seraient invisibles sans ce test : ne rien ecrire du tout, un
+# « NTP= » qui remplace le pool au lieu de passer devant (un serveur BITS muet
+# priverait alors le poste d_une heure qu_il avait), une valeur de la ligne du
+# noyau recopiee sans controle, et un echec — /run en lecture seule, timesyncd
+# qui refuse de repartir — qui ferait sortir l_unite en erreur au demarrage.
+echo
+echo "[horloge-test] le serveur de temps"
+
+ntp_sur() {   # $1 = contenu de la ligne du noyau ; rend la sortie du mode --ntp
+  local d="$WORK/ntp-$2"
+  printf '%s\n' "$1" > "$WORK/cmdline-$2"
+  KILLBIT_HORLOGE_CMDLINE="$WORK/cmdline-$2" KILLBIT_HORLOGE_DROPIN="$d" \
+    KILLBIT_HORLOGE_RELANCE=true "$HOR" --ntp
+}
+
+sortie="$(ntp_sur 'BOOT_IMAGE=/vmlinuz bits_serveur=http://192.168.42.1:8080/x ip=dhcp' pxe)"
+verifie_contient "l hote de bits_serveur= est retenu" "$sortie" "192.168.42.1"
+conf="$(cat "$WORK/ntp-pxe/killbit-bits.conf" 2>/dev/null || true)"
+ligne_ntp="$(printf '%s' "$conf" | sed -n 's/^NTP=//p')"
+verifie "le serveur de BITS passe en tete, sans son port HTTP" \
+  "${ligne_ntp%% *}" "192.168.42.1"
+verifie "le pool Debian reste derriere, dans la meme liste" \
+  "$(printf '%s' "$ligne_ntp" | tr ' ' '\n' | grep -c 'debian.pool.ntp.org')" "4"
+verifie_contient "la surcharge se declare dans [Time]" "$conf" "[Time]"
+
+# Une cle USB n_a pas de « bits_serveur= » : on ne touche a rien, et surtout
+# pas pour ecrire un « NTP= » vide qui annulerait le pool.
+sortie="$(ntp_sur 'BOOT_IMAGE=/vmlinuz quiet splash' usb)"
+verifie_contient "sans bits_serveur=, rien n est change" "$sortie" "pas de bits_serveur="
+verifie "sans bits_serveur=, aucune surcharge n est ecrite" \
+  "$([[ -e "$WORK/ntp-usb/killbit-bits.conf" ]] && echo ecrite || echo absente)" "absente"
+
+# La ligne du noyau n_est pas une source sure : ce qui n_a pas la forme d_un
+# nom d_hote ne va pas dans NTP=.
+sortie="$(ntp_sur 'bits_serveur=http://192.168.42.1;rm_-rf_/ ip=dhcp' hostile)"
+verifie_contient "une valeur qui n est pas un nom d hote est refusee" "$sortie" "illisible"
+verifie "une valeur refusee n ecrit aucune surcharge" \
+  "$([[ -e "$WORK/ntp-hostile/killbit-bits.conf" ]] && echo ecrite || echo absente)" "absente"
+
+# Un echec de relance ne doit pas faire sortir l_unite en erreur : le poste
+# garde son plancher, et le journal dit pourquoi.
+printf 'bits_serveur=http://192.168.42.1\n' > "$WORK/cmdline-relance"
+sortie="$(KILLBIT_HORLOGE_CMDLINE="$WORK/cmdline-relance" KILLBIT_HORLOGE_DROPIN="$WORK/ntp-relance" \
+  KILLBIT_HORLOGE_RELANCE=false "$HOR" --ntp)" && rc=0 || rc=$?
+verifie "une relance ratee rend quand meme 0" "$rc" "0"
+verifie_contient "une relance ratee se dit dans le journal" "$sortie" "relance"
+
+# /run en lecture seule, ou un chemin impossible : meme regle.
+sortie="$(KILLBIT_HORLOGE_CMDLINE="$WORK/cmdline-relance" KILLBIT_HORLOGE_DROPIN="$WORK/release/impossible" \
+  KILLBIT_HORLOGE_RELANCE=true "$HOR" --ntp)" && rc=0 || rc=$?
+verifie "un dossier de surcharge impossible rend quand meme 0" "$rc" "0"
+verifie_contient "un dossier impossible se dit dans le journal" "$sortie" "inchanges"
+
+# Le rapport complet nomme les serveurs effectivement configures : c_est ce
+# qu_on lira dans le journal du passage pour comprendre d_ou vient l_heure.
+complet="$(KILLBIT_RELEASE="$WORK/release" KILLBIT_HORLOGE_DROPIN="$WORK/ntp-pxe" \
+  KILLBIT_HORLOGE_NTP=oui "$HOR" --complet)"
+verifie_contient "rapport complet : les serveurs de temps" "$complet" "192.168.42.1"
+
 echo
 if [[ "$echecs" -eq 0 ]]; then
-  echo "[horloge-test] OK : le plancher avance sans jamais reculer, et le verdict se lit en entier"
+  echo "[horloge-test] OK : le plancher avance sans jamais reculer, le verdict se lit en entier, et le serveur de temps vient de BITS"
 else
   echo "[horloge-test] ECHEC : $echecs controle(s) en defaut"
   exit 1

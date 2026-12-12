@@ -26,11 +26,22 @@
 #     juste. C'est lui, et lui seul, qui règle le cas d'une image vieille de
 #     plus de 90 jours, dont le plancher précéderait le certificat du jour.
 #
+# Sur un réseau PXE fermé, le pool Debian est hors d'atteinte, et timesyncd ne
+# connaît que lui : NetworkManager ne porte pas l'option DHCP 42 jusqu'à
+# timesyncd — seul systemd-networkd le fait, et le front a besoin du nmcli de
+# NetworkManager —, et cette image n'a que 0..3.debian.pool.ntp.org compilés en
+# dur. D'où le troisième filet, « --ntp » : il écrit l'hôte de « bits_serveur= »
+# — celui du menu PXE, déjà lu par killbit-bits.sh — en tête de NTP=, le pool
+# Debian derrière, dans la MÊME liste. Un « NTP= » seul désactive le repli
+# FallbackNTP : un serveur BITS muet priverait alors le poste d'une heure qu'il
+# avait. Sans « bits_serveur= » — clé USB, autre serveur — ce mode ne fait rien.
+#
 # Le plancher ne RECULE jamais l'horloge, et il n'écrit pas dans l'horloge
 # matérielle du poste : il avance l'heure système, rien d'autre.
 #
 # Usage :
 #   killbit-horloge.sh --plancher   avance l'heure si elle précède l'image
+#   killbit-horloge.sh --ntp        prend le serveur de temps de BITS, s'il y en a
 #   killbit-horloge.sh --resume     une ligne, pour le front et le rapport
 #   killbit-horloge.sh --complet    le détail, pour le journal du passage
 set -uo pipefail
@@ -44,6 +55,15 @@ RELEASE="${KILLBIT_RELEASE:-/etc/killbit-image-release}"
 MAINTENANT="${KILLBIT_HORLOGE_MAINTENANT:-}"
 REGLER="${KILLBIT_HORLOGE_REGLER:-}"
 NTP_FORCE="${KILLBIT_HORLOGE_NTP:-}"
+# Et les trois qui rendent « --ntp » testable : la ligne du noyau, le dossier
+# de surcharge de timesyncd, la commande qui le relance.
+CMDLINE="${KILLBIT_HORLOGE_CMDLINE:-/proc/cmdline}"
+DROPIN="${KILLBIT_HORLOGE_DROPIN:-/run/systemd/timesyncd.conf.d}"
+RELANCE="${KILLBIT_HORLOGE_RELANCE:-systemctl try-restart --no-block systemd-timesyncd.service}"
+# Les quatre serveurs que timesyncd porte compilés en dur dans cette image.
+# On les réécrit explicitement derrière celui de BITS, parce qu'un « NTP= »
+# renseigné annule FallbackNTP.
+POOL="0.debian.pool.ntp.org 1.debian.pool.ntp.org 2.debian.pool.ntp.org 3.debian.pool.ntp.org"
 
 maintenant() {
   if [[ -n "$MAINTENANT" ]]; then printf '%s' "$MAINTENANT"; else date -u +%s; fi
@@ -80,6 +100,67 @@ regler() {
   else
     date -u -s "@$1" >/dev/null 2>&1
   fi
+}
+
+# L'hôte de « bits_serveur= », sans schéma, ni port, ni chemin. Rend 1 quand il
+# n'y en a pas, ou quand ce qui est écrit là n'a pas la forme d'un nom d'hôte :
+# la ligne du noyau n'est pas une source sûre, et on ne met dans NTP= que ce
+# qu'on a validé soi-même.
+hote_bits() {
+  local brut hote
+  [[ -r "$CMDLINE" ]] || return 1
+  brut="$(sed -n 's/.*[[:space:]]bits_serveur=\([^[:space:]]*\).*/\1/p' "$CMDLINE" 2>/dev/null | head -1)"
+  [[ -n "$brut" ]] || brut="$(sed -n 's/^bits_serveur=\([^[:space:]]*\).*/\1/p' "$CMDLINE" 2>/dev/null | head -1)"
+  [[ -n "$brut" ]] || return 1
+  hote="${brut#*://}"; hote="${hote%%/*}"; hote="${hote%%:*}"
+  # Le port HTTP de BITS ne dit rien du port NTP : on ne garde que l'hôte.
+  # Rend 2 — et non 1 — quand le paramètre est là mais inutilisable : le
+  # journal doit distinguer « pas de serveur BITS » de « serveur BITS illisible ».
+  [[ "$hote" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$ ]] || return 2
+  printf '%s' "$hote"
+}
+
+# Les serveurs de temps effectivement configurés, pour le rapport.
+serveurs_ntp() {
+  local f="$DROPIN/killbit-bits.conf"
+  if [[ -r "$f" ]]; then
+    sed -n 's/^NTP=//p' "$f" | head -1
+  else
+    printf '%s' "$POOL"
+  fi
+}
+
+# Comme killbit-bits.sh : ce mode rend TOUJOURS 0. Un serveur BITS absent, un
+# /run en lecture seule ou un timesyncd qui refuse de repartir laissent le
+# poste exactement dans l'état où il était — avec son plancher.
+ntp() {
+  local hote rc
+  hote="$(hote_bits)" && rc=0 || rc=$?
+  if (( rc == 2 )); then
+    printf 'killbit-horloge : bits_serveur= illisible, serveurs de temps inchanges\n'
+    return 0
+  fi
+  if (( rc != 0 )); then
+    printf 'killbit-horloge : pas de bits_serveur= sur la ligne du noyau, serveurs de temps inchanges\n'
+    return 0
+  fi
+  if ! mkdir -p "$DROPIN" 2>/dev/null; then
+    printf 'killbit-horloge : %s non creable, serveurs de temps inchanges\n' "$DROPIN"
+    return 0
+  fi
+  if ! printf '# Ecrit au demarrage par killbit-horloge.sh --ntp : le serveur de\n# temps est celui qui a servi l amorcage reseau. Le pool Debian reste\n# derriere, parce qu un NTP= renseigne annule FallbackNTP.\n[Time]\nNTP=%s %s\n' \
+       "$hote" "$POOL" > "$DROPIN/killbit-bits.conf" 2>/dev/null; then
+    printf 'killbit-horloge : ecriture de la surcharge timesyncd impossible, serveurs de temps inchanges\n'
+    return 0
+  fi
+  # timesyncd est voulu par sysinit.target : il a déjà démarré quand cette
+  # unité passe, et il a donc déjà lu sa configuration. D'où la relance.
+  if ! $RELANCE >/dev/null 2>&1; then
+    printf 'killbit-horloge : serveur de temps %s ecrit, mais la relance de timesyncd a echoue\n' "$hote"
+    return 0
+  fi
+  printf 'killbit-horloge : serveur de temps %s (BITS), pool Debian derriere\n' "$hote"
+  return 0
 }
 
 # Au-delà de ce nombre de jours APRÈS la construction, une horloge est tenue
@@ -144,6 +225,7 @@ complet() {
     printf '  image construite le : illisible (%s)\n' "$RELEASE"
   fi
   printf '  synchronisation NTP : %s\n' "${ntp:-inconnue}"
+  printf '  serveurs de temps : %s\n' "$(serveurs_ntp)"
   printf '  verdict    : %s\n' "$(resume)"
   printf '  consequence : une horloge anterieure au certificat du serveur fait\n'
   printf '    echouer la remontee de killbit (libcurl 60), et le passage sort en\n'
@@ -152,7 +234,8 @@ complet() {
 
 case "${1:-}" in
   --plancher) plancher ;;
+  --ntp)      ntp ;;
   --complet)  complet ;;
   ''|--resume) resume; printf '\n' ;;
-  *) printf 'Usage : %s [--plancher|--resume|--complet]\n' "${0##*/}" >&2; exit 2 ;;
+  *) printf 'Usage : %s [--plancher|--ntp|--resume|--complet]\n' "${0##*/}" >&2; exit 2 ;;
 esac

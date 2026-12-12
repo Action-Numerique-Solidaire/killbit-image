@@ -336,6 +336,16 @@ synchronise par NTP dès que le réseau répond. La ligne `Horloge` du premier
 | `EN RETARD de 3938 j : HTTPS impossible` | Le plancher n'a pas fonctionné — image antérieure à la `v0.5.2`, ou date de construction illisible. Régler l'heure à la main |
 | `EN AVANCE de 26317 j : HTTPS impossible` | Horloge très en avance (pile morte, firmware remis à zéro). Régler l'heure à la main : rien ne peut la reculer automatiquement |
 
+**Sur un poste démarré par le réseau**, depuis la `v0.5.3`, l'heure est demandée
+au serveur BITS lui-même — celui de `bits_serveur=`, le pool Debian derrière.
+C'est ce qui permet au NTP de fonctionner sur un réseau fermé, sans sortie
+Internet. Pour voir d'où vient l'heure d'un poste :
+
+```
+inventaire --horloge
+timedatectl show-timesync --property=ServerName --value
+```
+
 ### Un Wi-Fi rapporté non opérationnel
 
 **Comment killbit le décide.** Sur un poste qu'il voit comme un portable (il

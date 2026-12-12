@@ -89,7 +89,7 @@ certificat du serveur : le passage s'arrête sur
 et rien à l'écran ne nomme l'heure. C'est la panne vue à l'atelier le
 2026-12-12, sur un poste dont l'horloge du firmware avait reculé.
 
-Deux filets depuis, et il en faut deux :
+Trois filets depuis, et il en faut trois :
 
 - **au démarrage**, `killbit-horloge.service` relève l'heure jusqu'à la date de
   construction de l'image si elle lui est antérieure. Hors ligne, immédiat. Il
@@ -97,7 +97,13 @@ Deux filets depuis, et il en faut deux :
   que vers l'avant ;
 - **dès que le réseau répond**, `systemd-timesyncd` donne l'heure juste. C'est
   lui, et lui seul, qui couvre une image vieille de plus de 90 jours — passé ce
-  délai, le certificat du serveur a été renouvelé et le plancher le précède.
+  délai, le certificat du serveur a été renouvelé et le plancher le précède ;
+- **sur un poste amorcé par le réseau**, le serveur de temps est celui qui a
+  servi l'amorçage : l'hôte de `bits_serveur=`, lu sur la ligne du noyau, est
+  écrit en tête de `NTP=`, le pool Debian derrière. Sans cela, un réseau PXE
+  fermé n'a aucune source d'heure joignable — `0..3.debian.pool.ntp.org` sont
+  les seuls serveurs que cette image connaisse, et NetworkManager ne porte pas
+  l'option DHCP 42 jusqu'à `timesyncd`.
 
 L'heure et son verdict figurent dans le rapport de configuration, donc sur le
 premier écran du front : `Horloge : 2026-12-12 12:34 UTC, synchronisee (NTP)`,

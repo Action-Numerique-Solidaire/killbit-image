@@ -399,7 +399,7 @@ Or l'image n'avait **aucune source d'heure** : ni `systemd-timesyncd`, ni
 `/usr/lib/clock-epoch`. L'heure était celle du firmware, telle quelle — c'est
 exactement ce qui n'est pas fiable sur un poste à reconditionner.
 
-Deux filets, et il en faut deux :
+Trois filets, et il en faut trois :
 
 - `killbit-horloge.service` **relève** l'heure jusqu'à la date de construction
   de l'image, au démarrage, hors ligne. Il n'avance l'horloge que vers l'avant :
@@ -408,7 +408,34 @@ Deux filets, et il en faut deux :
 - `systemd-timesyncd` donne l'heure **juste** dès que le réseau répond. Coût
   mesuré dans ce chroot : 1 paquet, 93 ko de `.deb`, 203 ko installés, aucune
   dépendance nouvelle. C'est lui, et lui seul, qui couvre une image de plus de
-  90 jours, dont le plancher précéderait le certificat du jour.
+  90 jours, dont le plancher précéderait le certificat du jour ;
+- `killbit-horloge.sh --ntp`, second `ExecStart` de la même unité, **donne à
+  timesyncd un serveur joignable** quand le réseau est fermé : l'hôte de
+  `bits_serveur=`, en tête de `NTP=`, le pool Debian derrière.
+
+Ce troisième filet vient d'une remarque de BITS, vérifiée dans le chroot le
+2026-12-13 : un poste PXE sur réseau fermé n'apprend **pas** le serveur de temps
+annoncé en DHCP.
+
+| Ce qui a été mesuré | Résultat |
+|---|---|
+| Dispatcher NetworkManager pour l'heure | aucun — `dispatcher.d/` ne contient que `no-wait.d`, `pre-down.d`, `pre-up.d` |
+| `/etc/systemd/timesyncd.conf` | `[Time]` seul, tout est commenté |
+| Serveurs compilés dans timesyncd | `0..3.debian.pool.ntp.org`, et rien d'autre |
+
+L'option DHCP 42 n'est lue que par `systemd-networkd`, et le front a besoin du
+`nmcli` de NetworkManager : elle ne sera donc jamais vue. D'où la surcharge
+écrite dans `/run/systemd/timesyncd.conf.d/killbit-bits.conf` au démarrage, puis
+la relance de timesyncd — qui a déjà démarré à ce moment-là, étant voulu par
+`sysinit.target`.
+
+Deux choix à ne pas défaire : le serveur de BITS et le pool sont dans **la même
+liste** `NTP=`, parce qu'un `NTP=` renseigné annule `FallbackNTP` — un serveur
+BITS muet priverait alors le poste d'une heure qu'il avait ; et l'hôte est
+validé contre `^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$` avant d'être écrit,
+la ligne du noyau n'étant pas une source sûre. Comme `killbit-bits.sh`, ce mode
+rend **toujours 0** : pas de serveur, `/run` en lecture seule, relance refusée —
+le poste garde son plancher et le journal dit pourquoi.
 
 Vérifié en machine virtuelle, horloge du firmware réglée sur 2016 :
 
@@ -477,8 +504,8 @@ racine du chroot.
 | `usr/local/sbin/killbit-guide.sh` | Front ncurses (`dialog`) : configuration du poste, saisie de l'identifiant, récapitulatif **à valider** (pas de décompte), `killbit --yes`, journal dans `/var/log/killbit/`. Rappelle `Ctrl+Alt+F2` dans la bordure basse de chaque boîte. |
 | `etc/systemd/system/killbit-ready.service` | Émet `KILLBIT-IMAGE-READY` sur la console série. C'est ce que le test d'amorçage attend. |
 | `usr/local/sbin/killbit-inventaire.sh` | Rapport de configuration lu **avant** l'effacement : mémoire emplacement par emplacement (`dmidecode -t 17`), disques avec leur nature, licence Windows OEM du firmware (table ACPI `MSDM`, sinon marqueur `SLIC`), section Wi-Fi (`lspci`, `rfkill`, `nmcli`, `iw`, journal du noyau), adresses IP. `--resume` en rend les quatre lignes du récapitulatif, `--disques` la liste des supports, `--licence` la seule licence. Ne lit que le matériel, n'écrit rien. |
-| `usr/local/sbin/killbit-horloge.sh` | Plancher et verdict d'horloge. `--plancher` avance l'heure jusqu'au `built=` de `/etc/killbit-image-release` si elle lui est antérieure, **jamais l'inverse** ; `--resume` rend la ligne `Horloge` du front ; `--complet` la section du rapport. `KILLBIT_RELEASE`, `KILLBIT_HORLOGE_MAINTENANT`, `KILLBIT_HORLOGE_REGLER` et `KILLBIT_HORLOGE_NTP` le rendent testable sans toucher à l'horloge de la machine. |
-| `etc/systemd/system/killbit-horloge.service` | Lance le plancher avant le marqueur de disponibilité, les consoles et NetworkManager. Surtout **pas** `Before=systemd-timesyncd.service` : voir le piège du cycle plus haut. |
+| `usr/local/sbin/killbit-horloge.sh` | Plancher et verdict d'horloge. `--plancher` avance l'heure jusqu'au `built=` de `/etc/killbit-image-release` si elle lui est antérieure, **jamais l'inverse** ; `--ntp` écrit l'hôte de `bits_serveur=` en tête de `NTP=` pour timesyncd, le pool Debian derrière, et rend toujours 0 ; `--resume` rend la ligne `Horloge` du front ; `--complet` la section du rapport. `KILLBIT_RELEASE`, `KILLBIT_HORLOGE_MAINTENANT`, `KILLBIT_HORLOGE_REGLER`, `KILLBIT_HORLOGE_NTP`, `KILLBIT_HORLOGE_CMDLINE`, `KILLBIT_HORLOGE_DROPIN` et `KILLBIT_HORLOGE_RELANCE` le rendent testable sans toucher ni à l'horloge ni au timesyncd de la machine. |
+| `etc/systemd/system/killbit-horloge.service` | Lance le plancher, puis `--ntp`, avant le marqueur de disponibilité, les consoles et NetworkManager. Surtout **pas** `Before=systemd-timesyncd.service` : voir le piège du cycle plus haut. |
 | `usr/local/sbin/killbit-bits.sh` | Remontée d'état au serveur BITS (`POST <bits_serveur>/api/postes/etat`, en-tête `X-BITS-Requete: 1`). L'adresse est lue sur la ligne du noyau (`bits_serveur=`, posé par le menu PXE de BITS) et validée avant usage ; absente, le script sort aussitôt. Rend **toujours** 0, ne parle jamais sur la sortie standard, `curl -m 5` : il ne peut ni bloquer ni ralentir un effacement. `KILLBIT_BITS_CMDLINE` permet de le tester hors d'un poste réel. |
 | `usr/local/sbin/killbit-dns-netboot.sh` | Donne à `systemd-resolved` le DNS reçu en DHCP par l'initramfs quand le poste a démarré par le réseau. Sans lui, un poste en PXE/NFS ne résout plus aucun nom. |
 | `etc/systemd/system/killbit-dns-netboot.service` | Lance le précédent, conditionné à la présence de `/run/net-*.conf`, avant le marqueur de disponibilité et avant les consoles. |
@@ -681,7 +708,7 @@ verdict en quelques secondes. La CI les mène en parallèle de la construction :
 ```bash
 tests/bits-etat-test.sh        # remontee BITS : faux serveur en python
 tests/licence-windows-test.sh  # licence Windows : tables ACPI de synthese
-tests/horloge-test.sh          # plancher d'horloge et verdict
+tests/horloge-test.sh          # plancher d'horloge, verdict, serveur de temps
 ```
 
 Le dernier ne touche **jamais** à l'heure de la machine qui l'exécute :
@@ -690,7 +717,10 @@ Le dernier ne touche **jamais** à l'heure de la machine qui l'exécute :
 d'écrire ce qu'elle aurait réglé. Son contrôle central n'est pas qu'une horloge
 en retard soit avancée, mais qu'une horloge **juste ne soit jamais reculée** :
 un plancher qui ramènerait chaque poste à la date de construction de l'image
-casserait le NTP au lieu de le secourir.
+casserait le NTP au lieu de le secourir. Il vérifie aussi le troisième filet
+sans toucher au `timesyncd` de la machine : `KILLBIT_HORLOGE_CMDLINE` remplace
+`/proc/cmdline`, `KILLBIT_HORLOGE_DROPIN` le dossier de surcharge et
+`KILLBIT_HORLOGE_RELANCE` la relance du service.
 
 ### Le front guidé
 
