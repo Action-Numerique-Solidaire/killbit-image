@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Front ncurses (dialog) de l'image « guidee ». L'operateur ne saisit qu'un
-# identifiant de poste ; killbit est ensuite lance avec --yes, donc SANS aucune
-# demande de confirmation de sa part, et ce front n'en ajoute aucune : un seul
-# geste par poste, la saisie de l'identifiant.
+# Front ncurses (dialog) de l'image « guidee ». Trois ecrans par poste :
 #
-# Reste un decompte : le recapitulatif (identifiant saisi, serveur, supports qui
-# vont y passer) s'affiche DELAI_AVANT_EFFACEMENT secondes puis l'effacement
-# part de lui-meme. Echap pendant ce decompte annule. Aucune touche n'est
-# attendue : un poste demarre par megarde garde une sortie, le passage normal ne
-# coute rien de plus.
+#   1. la CONFIGURATION du poste — modele, memoire, supports, et la LICENCE
+#      WINDOWS — affichee avant qu'on ne demande quoi que ce soit, donc avant
+#      que le moindre geste puisse detruire quelque chose. C'est la seule
+#      occasion de relever la licence d'un poste qu'on reconditionne : passe
+#      l'effacement, l'etiquette collee reste la seule source sur un poste
+#      d'avant Windows 8 ;
+#   2. la saisie de l'identifiant ;
+#   3. le recapitulatif, qui ATTEND une validation explicite.
+#
+# Rien ne part tout seul. Il n'y a pas de decompte, et le bouton par defaut du
+# recapitulatif est « Annuler » : une touche frappee par reflexe n'efface rien.
+# killbit etant lance avec --yes, il ne posera plus aucune question de son
+# cote — cette validation-la est donc la SEULE avant ecriture, et c'est la
+# raison pour laquelle elle est formelle et ne s'obtient pas en laissant le
+# temps passer.
 #
 # Avec --aide-seule, affiche l'ecran d'aide et rend la main (alias « aide »).
 set -uo pipefail
@@ -16,13 +23,10 @@ set -uo pipefail
 RELEASE=/etc/killbit-image-release
 LOGDIR=/var/log/killbit
 BACKTITLE="killbit  --  Action Numerique Solidaire"
-# Secondes d'affichage du recapitulatif avant le depart automatique. Mettre 0
-# supprime le decompte : l'effacement part des la validation de l'identifiant.
-DELAI_AVANT_EFFACEMENT=8
 ACCUEIL_TEXTE=/usr/local/sbin/killbit-session.sh
 # Rapport de configuration du poste : memoire (barrettes et emplacements),
 # disques (nombre et nature), licence Windows du firmware, etat du Wi-Fi. Son
-# resume s'affiche dans le recapitulatif, avant le decompte ; sa version
+# resume s'affiche au premier ecran et dans le recapitulatif ; sa version
 # complete est ecrite en tete du journal du passage. Le front reste utilisable
 # si le fichier manque — une image plus ancienne, par exemple.
 INVENTAIRE=/usr/local/sbin/killbit-inventaire.sh
@@ -79,7 +83,7 @@ fi
 # donc dans le tuyau de capture au lieu de l'ecran. Ce wrapper inverse les deux :
 # interface sur le terminal, resultat sur la sortie standard, capturable.
 # --hline ecrit dans la bordure basse de chaque boite : la sortie de secours
-# est donc rappelee sur tous les ecrans, y compris pendant le decompte, et pas
+# est donc rappelee sur tous les ecrans, le recapitulatif compris, et pas
 # seulement dans l'aide que personne n'ouvre.
 dlg() {
   dialog --backtitle "$BACKTITLE" --hline "$RAPPEL_SORTIE" "$@" \
@@ -125,10 +129,11 @@ aide() {
 Cette image efface les disques d'un poste et remonte un rapport.
 
 Deroulement :
-  1. saisir l'identifiant (etiquette QRcode : 11 chiffres, ex. 21062200075)
-  2. relire le recapitulatif : identifiant, serveur, supports
-  3. ne rien faire : l'effacement part seul apres $DELAI_AVANT_EFFACEMENT secondes
-     et ne s'arrete plus. Echap pendant le decompte annule.
+  1. lire la configuration affichee : memoire, supports, et la
+     LICENCE WINDOWS du poste, a relever maintenant
+  2. saisir l'identifiant (etiquette QRcode : 11 chiffres)
+  3. choisir « Effacer maintenant » sur le recapitulatif.
+     Rien ne part tout seul : sans ce choix, rien n'est efface.
 
 Un effacement est IRREVERSIBLE, y compris pour un laboratoire.
 
@@ -137,9 +142,8 @@ serveur avant d'ecrire. Brancher le cable, ou en Wi-Fi :
   nmcli dev wifi connect <SSID> password <mot_de_passe>
 
 Terminal : Ctrl+Alt+F2, deja connecte en root, meme pendant un
-effacement. Retour ici : Ctrl+Alt+F1 ou la commande « guide ».
-
-Configuration (RAM, disques, licence Windows) : « inventaire ».
+effacement. Retour ici : Ctrl+Alt+F1 ou « guide ». Rapport de
+configuration complet en console : « inventaire ».
 
 Serveur : $report_url
 Journaux : $LOGDIR" 24 70
@@ -223,6 +227,63 @@ L'utiliser quand meme ?" 15 68 || continue
   done
 }
 
+# Premier ecran de chaque passage : ce qu'il y a DANS le poste, avant qu'on
+# demande quoi que ce soit. La licence Windows y figure en clair et sur ses
+# propres lignes — c'est le seul moment ou elle sera relevee, et sur un poste
+# d'avant Windows 8 il n'y a pas de seconde chance : la cle n'est que sur
+# l'etiquette collee, qui part avec la coque.
+#
+# « Detail » ouvre le rapport complet (memoire emplacement par emplacement,
+# partitions Windows trouvees, journal du noyau pour le Wi-Fi). « Quitter » et
+# Echap rendent la main en ligne de commande, comme sur l'ecran de saisie.
+#
+# Rend 1 si l'operateur quitte ; l'image sans le script d'inventaire saute cet
+# ecran plutot que d'en afficher un vide.
+configuration_ecran() {
+  local liste="$1" resume rc supports texte hauteur
+  [[ -x "$INVENTAIRE" ]] || return 0
+  printf 'Lecture de la configuration du poste...\n'
+  resume="$("$INVENTAIRE" --resume | grep -v '^Windows')"
+  if [[ -n "$liste" ]]; then
+    supports="$(printf '%s\n' "$liste" | sed 's/^/  /')"
+  else
+    supports="  AUCUN disque visible -- controleur en mode RAID dans le
+  firmware du poste ? Le basculer en AHCI, puis redemarrer."
+  fi
+  # La licence est pliee a 64 colonnes : la cle, qui ne contient aucun espace,
+  # se retrouve alors seule sur sa ligne, lisible d'un coup d'oeil par qui doit
+  # la recopier.
+  texte="\
+A relever MAINTENANT : apres l'effacement il sera trop tard.
+
+$resume
+
+Licence Windows :
+$("$INVENTAIRE" --licence | fold -w 64 -s | sed 's/^/  /')
+
+Supports detectes :
+$supports"
+  # Boite ajustee au contenu : 2 bordures, 2 marges, la ligne des boutons et
+  # son separateur. Plafonnee a 24, hauteur utile de la console physique une
+  # fois le bandeau du haut pris.
+  hauteur=$(( $(printf '%s\n' "$texte" | wc -l) + 7 ))
+  [[ "$hauteur" -gt 24 ]] && hauteur=24
+  while :; do
+    # --yesno et non --msgbox : msgbox n'affiche qu'un bouton, la sortie
+    # existerait sans que personne ne la voie.
+    dlg --title "Configuration du poste" \
+      --yes-label "Continuer" --no-label "Quitter" \
+      --extra-button --extra-label "Detail" \
+      --yesno "$texte" "$hauteur" 74
+    rc=$?
+    case $rc in
+      0) return 0 ;;                 # « Continuer »
+      3) configuration_textbox ;;    # « Detail », puis on revient ici
+      *) return 1 ;;                 # « Quitter » ou Echap
+    esac
+  done
+}
+
 configuration_textbox() {
   local fichier
   if ! [[ -x "$INVENTAIRE" ]]; then
@@ -284,11 +345,14 @@ effacer() {
 }
 
 while :; do
+  # La liste ne porte plus de ligne d'en-tete : elle est vide, et non d'une
+  # seule ligne, quand aucun disque n'est visible. Elle est lue une fois ici,
+  # et sert aux deux ecrans qui suivent.
+  liste="$(disques)"
+
+  configuration_ecran "$liste" || { clear; exec "$ACCUEIL_TEXTE"; }
   demander_id || { clear; exec "$ACCUEIL_TEXTE"; }
 
-  # La liste ne porte plus de ligne d'en-tete : elle est vide, et non d'une
-  # seule ligne, quand aucun disque n'est visible.
-  liste="$(disques)"
   if [[ -z "$liste" ]]; then
     dlg --title "Aucun support detecte" --msgbox "\
 Aucun disque n'est visible.
@@ -298,14 +362,15 @@ du poste : le basculer en AHCI, puis redemarrer." 11 70
     continue
   fi
 
-  # --pause rend 0 quand le decompte arrive au bout, comme sur « Effacer
-  # maintenant », et non nul sur Echap et « Annuler » : l'effacement part donc
-  # sans intervention, et seul un geste explicite l'empeche.
-  if [[ "$DELAI_AVANT_EFFACEMENT" -gt 0 ]]; then
-    bits "$ID" "Recapitulatif" 0
-    dlg --title "ATTENTION -- effacement irreversible" \
-      --ok-label "Effacer maintenant" --cancel-label "Annuler" \
-      --pause "\
+  # Validation EXPLICITE, et rien d'autre : pas de decompte, aucun depart
+  # automatique. --defaultno met le curseur sur « Annuler », de sorte qu'une
+  # touche frappee par reflexe, ou un poste demarre par megarde sur lequel
+  # quelqu'un appuie sur Entree, n'efface rien. killbit etant lance avec --yes,
+  # c'est la seule confirmation avant ecriture de cette image.
+  bits "$ID" "Recapitulatif" 0
+  dlg --title "ATTENTION -- effacement irreversible" \
+    --defaultno --yes-label "Effacer maintenant" --no-label "Annuler" \
+    --yesno "\
 Poste   : $ID
 $(configuration_resume)
 Serveur : $report_url
@@ -314,10 +379,9 @@ Reseau  : $(reseau)
 Supports qui vont etre EFFACES :
 $(printf '%s\n' "$liste" | sed 's/^/  /')
 
-Cette operation est IRREVERSIBLE. Echap ou « Annuler » l'arrete
-pendant le decompte ; ensuite plus rien ne l'interrompt." 24 74 \
-      "$DELAI_AVANT_EFFACEMENT" || { bits "$ID" "Annulé par l'opérateur"; continue; }
-  fi
+Cette operation est IRREVERSIBLE et ne s'interrompt plus une fois
+lancee. Rien ne part tant que « Effacer maintenant » n'a pas ete
+choisi." 24 74 || { bits "$ID" "Annulé par l'opérateur"; continue; }
 
   effacer "$ID" || true
 

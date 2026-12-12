@@ -11,11 +11,17 @@
 # compte donc les pixels bleus, puis on vérifie que l'écran CHANGE après la
 # saisie — c'est ce qui distingue un front vivant d'une image figée.
 #
-# Troisième contrôle, depuis que le front ne demande plus de confirmation : le
-# bleu doit QUITTER l'écran tout seul, sans qu'aucune touche soit frappée. Ce
-# départ est le décompte qui arrive au bout et killbit qui prend la console —
-# le comportement même que demande l'image guidée. La machine virtuelle est
-# alors coupée aussitôt.
+# Troisième contrôle, et c'est le plus important : l'effacement ne doit PAS
+# partir tout seul. Le front affiche le récapitulatif et attend une validation
+# formelle — il n'y a plus de décompte. Le test vérifie donc les deux sens :
+# l'écran reste bleu tant qu'on ne valide pas, puis le bleu quitte l'écran
+# quand « Effacer maintenant » est choisi, parce que killbit prend la console.
+# Un front qui partirait seul, comme un front qui ne partirait jamais, échoue
+# ici. La machine virtuelle est coupée aussitôt après.
+#
+# Le premier écran n'est pas la saisie mais la CONFIGURATION du poste (mémoire,
+# supports, licence Windows) : elle s'affiche avant qu'on demande quoi que ce
+# soit, et le test la traverse comme le fera l'opérateur.
 #
 # Quatrième contrôle, depuis qu'il n'y a plus qu'une image : la sortie de
 # secours. Ctrl+Alt+F2 doit donner une console utilisable, et Ctrl+Alt+F1
@@ -46,6 +52,10 @@ SEUIL_PARTI="${SEUIL_PARTI:-0.10}"
 # tiers environ allumes : quelques dizaines suffisent, et aucun autre element
 # de cette image n'ecrit en rouge sur une console en texte.
 SEUIL_ROUGE="${SEUIL_ROUGE:-50}"
+# Secondes pendant lesquelles on ne touche a rien devant le recapitulatif. Le
+# front n'ayant plus de decompte, l'ecran doit etre intact au bout. Large
+# devant l'ancien decompte de 8 s, qui echouerait ici.
+ATTENTE_SANS_TOUCHE="${ATTENTE_SANS_TOUCHE:-25}"
 
 [[ -f "$ISO" ]] || { echo "ERREUR : introuvable : $ISO" >&2; exit 1; }
 command -v qemu-system-x86_64 >/dev/null || { echo "ERREUR : qemu-system-x86_64 absent" >&2; exit 1; }
@@ -61,7 +71,7 @@ sock="$workdir/mon.sock"
 # sans lui, il affiche « aucun support detecte » et le recapitulatif — l'ecran
 # le plus important a verifier — n'est jamais atteint.
 #
-# Le decompte du front finit par lancer killbit sur ce fichier, par construction
+# La validation du recapitulatif lance killbit sur ce fichier, par construction
 # du test : c'est un fichier creux dans un dossier temporaire, seul support
 # branche a la machine virtuelle, efface a la sortie. Et la machine est coupee
 # des que l'ecran a change.
@@ -228,23 +238,23 @@ echo "[front-test] marqueur vu : $(grep -ha "$MARKER" "$log" | head -1)"
 # fixe : sous emulation, et surtout a plusieurs machines virtuelles en
 # parallele sur un runner, un delai en dur est soit trop court, soit du temps
 # perdu a chaque execution.
-saisie_ppm=""
+config_ppm=""
 part_bleu="0"
 deadline=$(( SECONDS + 300 ))
 while (( SECONDS < deadline )); do
-  saisie_ppm="$(capture 1-saisie)" || break
-  part_bleu="$(analyse bleu "$saisie_ppm" | cut -d' ' -f1)"
+  config_ppm="$(capture 1-configuration)" || break
+  part_bleu="$(analyse bleu "$config_ppm" | cut -d' ' -f1)"
   sup "$part_bleu" "$SEUIL_BLEU" && break
   sleep 5
 done
-echo "[front-test] ecran de saisie : $part_bleu de surface bleue (seuil $SEUIL_BLEU)"
-[[ -n "$saisie_ppm" ]] || { echo "[front-test] ECHEC : aucune capture"; exit 1; }
-analyse png "$saisie_ppm" "$OUTDIR/1-saisie.png" >/dev/null
+echo "[front-test] ecran de configuration : $part_bleu de surface bleue (seuil $SEUIL_BLEU)"
+[[ -n "$config_ppm" ]] || { echo "[front-test] ECHEC : aucune capture"; exit 1; }
+analyse png "$config_ppm" "$OUTDIR/1-configuration.png" >/dev/null
 
 # --- sortie de secours : Ctrl+Alt+F2, puis retour par Ctrl+Alt+F1 -----------
-# Teste AVANT la saisie : apres, le decompte serait parti et la console de
-# secours arriverait pendant un effacement — ce qu'elle doit savoir faire, mais
-# pas ce qu'on peut observer proprement.
+# Teste des le premier ecran : plus tard, la console de secours arriverait
+# pendant un effacement — ce qu'elle doit savoir faire, mais pas ce qu'on peut
+# observer proprement.
 echo "[front-test] bascule vers la console de secours (Ctrl+Alt+F2)"
 hmp "sendkey ctrl-alt-f2"
 console_ppm=""
@@ -275,11 +285,28 @@ done
 [[ -n "$retour_ppm" ]] && analyse png "$retour_ppm" "$OUTDIR/3-retour.png" >/dev/null
 echo "[front-test] retour au front : $part_retour de surface bleue (seuil $SEUIL_BLEU)"
 
+# --- l'ecran de configuration passe la main a la saisie ----------------------
+# « Continuer » est le bouton par defaut : une seule touche. L'ecran doit
+# CHANGER — s'il ne changeait pas, c'est que le front est reste bloque la.
+echo "[front-test] ecran de configuration : « Continuer »"
+hmp "sendkey ret"
+saisie_ppm=""
+part_diff_config="0"
+deadline=$(( SECONDS + 120 ))
+while (( SECONDS < deadline )); do
+  saisie_ppm="$(capture 4-saisie)" || break
+  part_diff_config="$(analyse diff "$config_ppm" "$saisie_ppm" | cut -d' ' -f1)"
+  sup "$part_diff_config" "$SEUIL_DIFF" && break
+  sleep 3
+done
+[[ -n "$saisie_ppm" ]] && analyse png "$saisie_ppm" "$OUTDIR/4-saisie.png" >/dev/null
+echo "[front-test] ecran de saisie : $part_diff_config de pixels modifies (seuil $SEUIL_DIFF)"
+
 echo "[front-test] saisie de l'identifiant $ID_TEST"
 taper "$ID_TEST"
 sleep 1
-frappe_ppm="$(capture 4-frappe)"
-analyse png "$frappe_ppm" "$OUTDIR/4-frappe.png" >/dev/null
+frappe_ppm="$(capture 5-frappe)"
+analyse png "$frappe_ppm" "$OUTDIR/5-frappe.png" >/dev/null
 
 hmp "sendkey ret"
 # Meme raison que plus haut : on attend que l'ecran change au lieu de dormir un
@@ -289,30 +316,45 @@ recap_ppm=""
 part_diff="0"
 deadline=$(( SECONDS + 120 ))
 while (( SECONDS < deadline )); do
-  recap_ppm="$(capture 5-recap)" || break
+  recap_ppm="$(capture 6-recap)" || break
   part_diff="$(analyse diff "$saisie_ppm" "$recap_ppm" | cut -d' ' -f1)"
   sup "$part_diff" "$SEUIL_DIFF" && break
   sleep 5
 done
-[[ -n "$recap_ppm" ]] && analyse png "$recap_ppm" "$OUTDIR/5-recap.png" >/dev/null
-echo "[front-test] apres validation : $part_diff de pixels modifies (seuil $SEUIL_DIFF)"
+[[ -n "$recap_ppm" ]] && analyse png "$recap_ppm" "$OUTDIR/6-recap.png" >/dev/null
+echo "[front-test] recapitulatif : $part_diff de pixels modifies (seuil $SEUIL_DIFF)"
 
-# Plus aucune touche a partir d'ici : le front doit partir tout seul. Le bleu
-# quitte l'ecran quand le decompte arrive au bout et que killbit prend la main.
-# Si l'ecran restait bleu, c'est que quelque chose attend encore un operateur —
-# exactement ce que cette image ne doit plus faire.
-echo "[front-test] attente du depart automatique (aucune touche frappee)"
+# --- rien ne doit partir sans validation -------------------------------------
+# Aucune touche pendant ATTENTE_SANS_TOUCHE secondes : l'ecran doit rester
+# bleu, donc le recapitulatif toujours affiche. C'est le controle qui tient la
+# promesse de l'image depuis qu'il n'y a plus de decompte — un front qui
+# lancerait l'effacement tout seul echoue ici.
+echo "[front-test] $ATTENTE_SANS_TOUCHE s sans toucher au clavier : rien ne doit partir"
+sleep "$ATTENTE_SANS_TOUCHE"
+attente_ppm="$(capture 7-attente)"
+part_attente="$(analyse bleu "$attente_ppm" | cut -d' ' -f1)"
+analyse png "$attente_ppm" "$OUTDIR/7-attente.png" >/dev/null
+echo "[front-test] apres $ATTENTE_SANS_TOUCHE s : $part_attente de surface bleue (doit rester > $SEUIL_BLEU)"
+
+# --- validation formelle ------------------------------------------------------
+# Le bouton par defaut est « Annuler » : il faut aller chercher « Effacer
+# maintenant » a gauche, puis valider. Deux touches, voulues. Le bleu quitte
+# alors l'ecran parce que killbit prend la console.
+echo "[front-test] validation : « Effacer maintenant »"
+hmp "sendkey left"
+sleep 1
+hmp "sendkey ret"
 parti_ppm=""
 part_reste="1"
 deadline=$(( SECONDS + 90 ))
 while (( SECONDS < deadline )); do
-  parti_ppm="$(capture 6-parti)" || break
+  parti_ppm="$(capture 8-parti)" || break
   part_reste="$(analyse bleu "$parti_ppm" | cut -d' ' -f1)"
   sup "$SEUIL_PARTI" "$part_reste" && break
   sleep 2
 done
-[[ -n "$parti_ppm" ]] && analyse png "$parti_ppm" "$OUTDIR/6-parti.png" >/dev/null
-echo "[front-test] apres le decompte : $part_reste de surface bleue (seuil < $SEUIL_PARTI)"
+[[ -n "$parti_ppm" ]] && analyse png "$parti_ppm" "$OUTDIR/8-parti.png" >/dev/null
+echo "[front-test] apres validation : $part_reste de surface bleue (seuil < $SEUIL_PARTI)"
 
 # Coupure immediate : killbit vient de demarrer, il n'a aucune raison d'aller
 # plus loin.
@@ -321,10 +363,12 @@ kill "$qemu_pid" 2>/dev/null || true
 echo "[front-test] captures dans $OUTDIR"
 rc=0
 sup "$part_bleu" "$SEUIL_BLEU" || { echo "[front-test] ECHEC : pas de front dialog a l'ecran"; rc=1; }
+sup "$part_diff_config" "$SEUIL_DIFF" || { echo "[front-test] ECHEC : l'ecran de configuration ne passe pas a la saisie"; rc=1; }
 sup "$part_diff" "$SEUIL_DIFF" || { echo "[front-test] ECHEC : l'ecran n'a pas reagi a la saisie"; rc=1; }
-sup "$SEUIL_PARTI" "$part_reste" || { echo "[front-test] ECHEC : le front attend encore une confirmation"; rc=1; }
+sup "$part_attente" "$SEUIL_BLEU" || { echo "[front-test] ECHEC : l'effacement est parti SANS validation"; rc=1; }
+sup "$SEUIL_PARTI" "$part_reste" || { echo "[front-test] ECHEC : la validation ne lance pas l'effacement"; rc=1; }
 sup "$SEUIL_PARTI" "$part_console" || { echo "[front-test] ECHEC : Ctrl+Alt+F2 n'a pas quitte le front"; rc=1; }
 sup "$nb_rouge" "$SEUIL_ROUGE" || { echo "[front-test] ECHEC : pas d'invite killbit sur la console de secours"; rc=1; }
 sup "$part_retour" "$SEUIL_BLEU" || { echo "[front-test] ECHEC : Ctrl+Alt+F1 ne ramene pas au front"; rc=1; }
-(( rc == 0 )) && echo "[front-test] OK : front affiche, reactif, sortie de secours utilisable, effacement lance sans confirmation"
+(( rc == 0 )) && echo "[front-test] OK : configuration affichee, front reactif, sortie de secours utilisable, rien ne part sans validation"
 exit "$rc"

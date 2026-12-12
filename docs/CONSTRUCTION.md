@@ -250,8 +250,8 @@ prime sur la remontée**, toujours.
   pas de barre, ce qui vaut mieux qu'une barre fausse sur une opération
   irréversible.
 
-Les étapes envoyées : `Recapitulatif` pendant le décompte (et `Annulé par
-l'opérateur` si `Echap` l'arrête), `Inventaire` — avec l'état du Wi-Fi en
+Les étapes envoyées : `Recapitulatif` quand il s'affiche (et `Annulé par
+l'opérateur` si l'opérateur le refuse), `Inventaire` — avec l'état du Wi-Fi en
 message, puisque c'est la mesure qui a fait douter de l'image —, `Effacement`
 puis `Effacement /dev/…` toutes les 20 secondes, et `Termine` avec `succès` ou
 `échec` selon le code rendu par killbit.
@@ -326,7 +326,7 @@ racine du chroot.
 | `root/.bash_history` | **Généré par le script**, pas présent dans l'overlay : il dérive de `KILLBIT_REPORT_URL`, pour que l'écran d'accueil et l'historique ne puissent pas diverger. Dernière ligne = première flèche vers le haut (`guide`), avant-dernière = la commande d'effacement. `inventaire` est volontairement placé **avant** elle, pour ne pas décaler ce geste-là. |
 | `root/.xinitrc` | Mode navigateur uniquement, et **sans gestionnaire de fenêtres**. Retiré de l'image en mode console, pour que le chemin de démarrage reste sans ambiguïté. |
 | `usr/local/sbin/killbit-session.sh` | Écran d'accueil en texte : identité de l'image, réseau, supports, commande à lancer. Puis un shell interactif. `--aide-seule` pour le réafficher. |
-| `usr/local/sbin/killbit-guide.sh` | Front ncurses (`dialog`) : saisie de l'identifiant, récapitulatif en décompte, `killbit --yes`, journal dans `/var/log/killbit/`. Rappelle `Ctrl+Alt+F2` dans la bordure basse de chaque boîte. |
+| `usr/local/sbin/killbit-guide.sh` | Front ncurses (`dialog`) : configuration du poste, saisie de l'identifiant, récapitulatif **à valider** (pas de décompte), `killbit --yes`, journal dans `/var/log/killbit/`. Rappelle `Ctrl+Alt+F2` dans la bordure basse de chaque boîte. |
 | `etc/systemd/system/killbit-ready.service` | Émet `KILLBIT-IMAGE-READY` sur la console série. C'est ce que le test d'amorçage attend. |
 | `usr/local/sbin/killbit-inventaire.sh` | Rapport de configuration lu **avant** l'effacement : mémoire emplacement par emplacement (`dmidecode -t 17`), disques avec leur nature, licence Windows OEM du firmware (table ACPI `MSDM`, sinon marqueur `SLIC`), section Wi-Fi (`lspci`, `rfkill`, `nmcli`, `iw`, journal du noyau), adresses IP. `--resume` en rend les quatre lignes du récapitulatif, `--disques` la liste des supports, `--licence` la seule licence. Ne lit que le matériel, n'écrit rien. |
 | `usr/local/sbin/killbit-bits.sh` | Remontée d'état au serveur BITS (`POST <bits_serveur>/api/postes/etat`, en-tête `X-BITS-Requete: 1`). L'adresse est lue sur la ligne du noyau (`bits_serveur=`, posé par le menu PXE de BITS) et validée avant usage ; absente, le script sort aussitôt. Rend **toujours** 0, ne parle jamais sur la sortie standard, `curl -m 5` : il ne peut ni bloquer ni ralentir un effacement. `KILLBIT_BITS_CMDLINE` permet de le tester hors d'un poste réel. |
@@ -418,24 +418,38 @@ est maintenant **dans** l'image unique, à `Ctrl+Alt+F2`.
 | Au démarrage | front ncurses plein écran | shell root, déjà connecté |
 | Saisie | l'identifiant du poste, et rien d'autre | l'opérateur tape la commande, pré-remplie dans l'historique |
 | Appel de killbit | **avec `--yes`** : killbit ne demande plus rien | sans `--yes` : killbit garde toutes ses confirmations |
-| Confirmations avant écriture | **aucune** : un décompte de 8 s, annulable par `Echap` | celles de killbit |
+| Confirmations avant écriture | **une seule**, celle du front : `Effacer maintenant` | celles de killbit |
 
-`--yes` est le but du front : enchaîner les postes sans répondre à des
-questions. Le front n'en rajoute donc aucune. La saisie de l'identifiant est
-le dernier geste de l'opérateur ; le récapitulatif qui suit — identifiant saisi,
-serveur, et **liste des disques qui vont être effacés**, avec leur taille, modèle
-et numéro de série — est un `dialog --pause` de `DELAI_AVANT_EFFACEMENT`
-secondes (8), pas une question.
+`--yes` est le but du front : enchaîner les postes sans répondre à une série de
+questions. Mais `--yes` signifie aussi que killbit n'en posera **aucune**, pas
+même avant d'écrire. La seule confirmation de l'image est donc celle du front,
+et c'est la raison pour laquelle elle est formelle.
 
-`--pause` rend **0 quand le décompte arrive au bout**, comme sur `OK`, et un
-code non nul sur `Echap` et `Annuler` : l'effacement part donc sans
-intervention, et seul un geste explicite l'empêche. Vérifié, pas supposé :
-expiration → 0, `Echap` au bout de 2 s sur un décompte de 25 → 255 immédiat.
-Mettre `DELAI_AVANT_EFFACEMENT=0` supprime même le décompte.
+Trois écrans par poste, dans cet ordre :
 
-Ce décompte est le dernier garde-fou de cette image, et il est volontairement
-court : il laisse relire la liste des disques d'un poste démarré par mégarde
-sans coûter un geste par poste à l'atelier.
+1. **la configuration du poste** (`configuration_ecran`), affichée avant qu'on
+   demande quoi que ce soit : modèle, mémoire, supports, état du Wi-Fi, et la
+   **licence Windows du firmware**. Elle est là parce que c'est le seul moment
+   où elle peut l'être — sur un poste d'avant Windows 8, la clé n'existe que
+   sur l'étiquette collée. `Detail` ouvre le rapport complet, `Quitter` et
+   `Echap` rendent la main en ligne de commande ;
+2. **la saisie de l'identifiant** ;
+3. **le récapitulatif** — identifiant, configuration en résumé, serveur, et la
+   **liste des disques qui vont être effacés** avec leur nature, taille, modèle
+   et numéro de série — qui est un `dialog --yesno` avec `--defaultno` : le
+   curseur est sur `Annuler`, et il faut aller chercher `Effacer maintenant`.
+
+**Il n'y a pas de décompte.** Jusqu'à la `v0.4.1`, cet écran était un
+`dialog --pause` de 8 secondes qui rendait 0 à l'expiration : l'effacement
+partait tout seul, et seul `Echap` l'empêchait. Le choix tenait en un
+argument — un geste de moins par poste — qui ne vaut pas devant une opération
+irréversible : un poste démarré par mégarde, un opérateur qui lit l'écran de
+travers, une touche frappée par réflexe, et huit secondes plus tard les
+disques sont partis. Depuis la `v0.5.0`, l'écran attend, aussi longtemps
+qu'il faut.
+
+Ce que cette validation ne rattrape pas, et qu'aucun écran ne rattraperait :
+un identifiant **juste** saisi sur le **mauvais poste**.
 
 Le front se retire de son propre chemin dans deux cas : `dialog` absent de
 l'image, ou pas de terminal de contrôle. Il bascule alors sur l'accueil en
@@ -459,8 +473,8 @@ C'est aussi pourquoi `tty4` à `tty6`, que logind ouvre sans ce réglage, ne
 servent à rien.
 
 Le front rappelle `Ctrl+Alt+F2` dans la **bordure basse de chaque boîte**
-(`--hline`), décompte compris : une sortie que personne ne connaît n'est pas
-une sortie.
+(`--hline`), récapitulatif compris : une sortie que personne ne connaît n'est
+pas une sortie.
 
 `Ctrl+Alt+F1` ramène au front, dans l'état où il était — le noyau conserve
 l'écran de chaque console, rien n'est redessiné. La commande `guide` y ramène
@@ -539,11 +553,14 @@ le verdict est automatique **sans OCR** :
    une invite de connexion non plus : c'est le rouge qui prouve que l'autologin
    a abouti **et** que `.bashrc` a été lu. Puis `Ctrl+Alt+F1` doit ramener le
    front, inchangé ;
-5. puis il ne frappe plus rien, et vérifie que **le bleu quitte l'écran de
-   lui-même** : c'est le décompte qui arrive au bout et killbit qui prend la
-   console. Un écran resté bleu signifierait que quelque chose attend encore un
-   opérateur — exactement ce que cette image ne doit plus faire. La machine
-   virtuelle est coupée dès que l'écran a changé.
+5. puis il ne frappe plus rien **pendant 25 secondes** et vérifie que le
+   récapitulatif est **toujours là** : c'est la promesse de l'image depuis
+   qu'il n'y a plus de décompte, et l'ancien décompte de 8 secondes échouerait
+   ici. Il valide alors `Effacer maintenant` — deux touches, le bouton par
+   défaut étant `Annuler` — et vérifie que le bleu quitte l'écran, parce que
+   killbit prend la console. Un front qui partirait seul, comme un front qui
+   ne partirait jamais, échoue. La machine virtuelle est coupée dès que
+   l'écran a changé.
 
 Ce dernier point laisse killbit démarrer pour de bon, le temps d'une seconde.
 Deux précautions, parce qu'un test ne doit rien casser hors de lui : le seul
@@ -627,12 +644,13 @@ sur `ubuntu-24.04`.
 - L'image démarre en root avec connexion automatique, sans mot de passe. C'est
   volontaire — un outil d'atelier doit être immédiatement utilisable — mais
   cela suppose un contrôle physique de la machine.
-- **L'image lance `killbit --yes` sans confirmation.** Elle ne pose
-  qu'une question, l'identifiant du poste ; le décompte de 8 secondes est tout
-  ce qui sépare la saisie de l'écriture. C'est son intérêt en atelier et son
-  risque : un identifiant saisi sur le mauvais poste efface le mauvais poste.
-  Pour un passage avec les confirmations de killbit, `Ctrl+Alt+F2` puis la
-  commande de l'historique, qui ne porte pas `--yes`.
+- **L'image lance `killbit --yes`** : passé le récapitulatif, plus aucune
+  question, pas même avant d'écriture. Tout le garde-fou tient dans cette
+  validation — explicite, sans décompte, bouton par défaut sur `Annuler`
+  depuis la `v0.5.0`. Ce qu'elle ne rattrape pas : un identifiant juste saisi
+  sur le mauvais poste efface le mauvais poste. Pour un passage avec les
+  confirmations de killbit, `Ctrl+Alt+F2` puis la commande de l'historique,
+  qui ne porte pas `--yes`.
 - **Les quatre dépendances de compilation sont des paquets vides.** Le critère
   de killbit est satisfait, sa fonction ne l'est pas : rien dans l'image ne
   compile. Sans conséquence aujourd'hui — il n'appelle aucun compilateur,

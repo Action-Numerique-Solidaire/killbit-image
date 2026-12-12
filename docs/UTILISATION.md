@@ -7,15 +7,15 @@ Guide destiné aux bénévoles qui effacent les supports des PC reconditionnés.
 ## 1. L'image
 
 Une seule image est publiée : **`killbit-live.iso`**. Au démarrage, elle ouvre
-un front en texte plein écran qui ne demande **que l'identifiant du poste** ;
-l'effacement part ensuite seul, après un décompte de 8 secondes.
+un front en texte plein écran, en trois écrans : la **configuration du poste**,
+la saisie de **l'identifiant**, puis un **récapitulatif à valider**.
 
-> **Aucune confirmation.** L'image lance killbit avec `--yes`, donc killbit ne
-> demande plus rien, et le front n'ajoute pas de question : la saisie de
-> l'identifiant est le dernier geste. Un récapitulatif — identifiant, serveur,
-> liste des disques qui vont être effacés — reste affiché **8 secondes** avec un
-> décompte, puis l'effacement démarre seul. `Echap` pendant ces 8 secondes est
-> la seule façon de l'arrêter.
+> **Rien ne part tout seul.** L'image lance killbit avec `--yes` — killbit ne
+> pose donc plus aucune question de son côté —, et c'est précisément pour cela
+> que le front en pose une, une seule : sur le récapitulatif, tant que
+> `Effacer maintenant` n'a pas été choisi, **aucun octet n'est écrit**. Le
+> bouton par défaut est `Annuler` : une touche frappée par réflexe n'efface
+> rien.
 
 Il y a eu deux images jusqu'à la `v0.2.0` : celle-ci, et une autre qui rendait
 simplement un shell. La seconde a disparu parce que le shell est **dans** cette
@@ -94,7 +94,21 @@ plus légère et plus rapide à démarrer.
 Rien à taper au clavier sauf l'identifiant. Le poste démarre directement sur
 l'écran de saisie.
 
-**1. Identifiant du poste.** Saisissez l'identifiant qui figure sur
+**1. Configuration du poste.** Le premier écran montre ce qu'il y a **dans** la
+machine, avant qu'on vous demande quoi que ce soit : modèle et numéro de série,
+mémoire, état du Wi-Fi, supports détectés avec leur nature, et la **licence
+Windows inscrite dans le firmware**.
+
+> **Relevez la licence maintenant.** C'est le seul moment. Sur un poste
+> d'avant Windows 8, elle n'existe que sur l'étiquette collée — qui s'efface,
+> se décolle, ou part avec la coque. Voir [La licence Windows](#la-licence-windows)
+> plus bas pour les trois réponses possibles.
+
+`Detail` ouvre le rapport complet (mémoire emplacement par emplacement,
+partitions Windows trouvées, journal du noyau pour le Wi-Fi). `Continuer`
+passe à la suite ; `Quitter` ou `Echap` rendent la main en ligne de commande.
+
+**2. Identifiant du poste.** Saisissez l'identifiant qui figure sur
 l'**étiquette QRcode** — 11 chiffres, sans aucune lettre, par exemple
 `21062200075` —, puis `Valider`. L'écran
 rappelle l'adresse de remontée et l'état du réseau.
@@ -110,35 +124,39 @@ qu'après l'effacement.
 Le bouton `Aide` réaffiche l'écran d'explication. `Echap` quitte le front et
 donne la main en ligne de commande.
 
-**2. Récapitulatif et décompte.** Le front affiche alors l'identifiant saisi,
-**la configuration du poste** — modèle, mémoire, licence Windows, état du
+**3. Récapitulatif, et validation.** Le front affiche l'identifiant saisi, la
+configuration du poste en résumé — modèle, mémoire, licence Windows, état du
 Wi-Fi —, le serveur de remontée, l'adresse réseau obtenue et **la liste des
 disques qui vont être effacés**, avec taille, nature (NVMe, SSD, plateaux),
-modèle et numéro de série, et un décompte de **8 secondes**. Relisez cet écran
-pendant qu'il tourne : c'est la dernière fois que ces informations sont
-lisibles sur ce poste.
+modèle et numéro de série. Relisez-le : c'est la dernière fois que ces
+informations sont lisibles sur ce poste.
 
-> **Il n'y a rien à confirmer.** À la fin du décompte, l'effacement part de
-> lui-même. `Echap` ou `Annuler` l'arrête — c'est la dernière occasion.
-> `Entrée` (`Effacer maintenant`) n'attend pas la fin du décompte. killbit est
-> lancé avec `--yes` : il ne redemandera rien, ni pour la méthode d'effacement
+> **Cet écran attend votre validation, et attendra aussi longtemps qu'il
+> faudra.** Il n'y a pas de décompte : rien ne démarre tant que `Effacer
+> maintenant` n'a pas été choisi. Le curseur est sur `Annuler` ; il faut aller
+> chercher `Effacer maintenant` (flèche gauche) puis valider. `Echap` ou
+> `Annuler` reviennent au poste suivant sans rien effacer.
+>
+> Une fois lancé, en revanche, **plus rien ne l'interrompt** : killbit est
+> appelé avec `--yes` et ne redemandera rien, ni pour la méthode d'effacement
 > — *Purge* par défaut — ni avant d'écrire.
 
-**3. Effacement.** L'écran passe en texte brut : c'est killbit qui parle. Sa
+**4. Effacement.** L'écran passe en texte brut : c'est killbit qui parle. Sa
 sortie est journalisée dans `/var/log/killbit/<identifiant>-<date>.log`.
 
-**4. Poste suivant.** À la fin, un menu propose de traiter un autre poste, de
+**5. Poste suivant.** À la fin, un menu propose de traiter un autre poste, de
 revoir la configuration du poste, de réafficher l'aide, d'éteindre ou de
 redémarrer.
 
 ### Le rapport de configuration
 
-Depuis la `v0.4.0`, l'image lit la configuration du poste **avant** d'effacer
-quoi que ce soit, et l'écrit **en tête du journal du passage**
+L'image lit la configuration du poste **avant** d'effacer quoi que ce soit.
+Depuis la `v0.5.0` elle en fait le **premier écran**, avant même la saisie de
+l'identifiant ; son résumé est rappelé sur le récapitulatif, et sa version
+complète est écrite **en tête du journal du passage**
 (`/var/log/killbit/<identifiant>-<date>.log`), juste avant la sortie de
-killbit. Son résumé — quatre lignes — s'affiche dans le récapitulatif ; la
-commande `inventaire`, depuis une console, en rend la version complète à
-n'importe quel moment.
+killbit. La commande `inventaire`, depuis une console, la rend à n'importe
+quel moment.
 
 Il contient :
 
@@ -205,7 +223,7 @@ que killbit écrit sur les disques : elle ne dépend pas du front.
 `Ctrl+Alt+F3` en donne une seconde, `Ctrl+Alt+F1` ramène au front — intact,
 l'écran de chaque console est conservé.
 
-Ce rappel est écrit en bas de chaque fenêtre du front, décompte compris.
+Ce rappel est écrit en bas de **chaque** fenêtre du front.
 
 Deux autres chemins, quand le front a la main : `Echap` sur l'écran de saisie,
 et `Shell` dans le menu de fin de passage. Depuis n'importe quelle console, la
@@ -269,7 +287,7 @@ veut relire chaque étape plutôt qu'enchaîner les postes.
 | Un disque n'apparaît pas dans la liste | Contrôleur en mode RAID dans le firmware : basculez-le en AHCI |
 | killbit refuse d'effacer un disque | Lisez le message : un disque gelé par le firmware (`frozen`) demande un cycle de veille/réveil |
 | killbit rapporte un Wi-Fi non opérationnel | Voir la section dédiée juste après ce tableau : le rapport de configuration donne la réponse sur le poste même |
-| L'effacement est parti alors que vous relisiez l'écran | Le décompte de 8 secondes ne s'interrompt que par `Echap`. Les disques du poste sont perdus ; le rapport, lui, est juste si l'identifiant était bon |
+| L'effacement est parti alors que vous relisiez l'écran | Ne peut plus arriver depuis la `v0.5.0` : il n'y a plus de décompte, le récapitulatif attend `Effacer maintenant`. Sur une image antérieure, le décompte de 8 secondes partait seul |
 
 ### Un Wi-Fi rapporté non opérationnel
 

@@ -55,19 +55,24 @@ jobs:
             overlay/usr/local/sbin/killbit-inventaire.sh \
             overlay/usr/local/sbin/killbit-bits.sh \
             tests/boot-test.sh tests/front-test.sh tests/netboot-dns-test.sh \
-            tests/bits-etat-test.sh
+            tests/bits-etat-test.sh tests/licence-windows-test.sh
 
-  # Test fonctionnel de la remontee d'etat vers BITS : un faux serveur en
-  # python sur la boucle locale, aucune image, aucune machine virtuelle. Il
-  # tourne donc en parallele de la construction, et rend son verdict en
-  # quelques secondes. Ce qu'il garde : la remontee ne doit JAMAIS gener un
-  # effacement — pas d'envoi sans « bits_serveur= », code de retour toujours
-  # nul, et rien qui depasse le delai de curl.
-  remontee-bits:
+  # Les deux tests fonctionnels qui ne demandent ni image ni machine
+  # virtuelle : ils tournent en parallele de la construction et rendent leur
+  # verdict en quelques secondes.
+  #   - remontee BITS : faux serveur en python sur la boucle locale. Ce qu'il
+  #     garde : la remontee ne doit JAMAIS gener un effacement — pas d'envoi
+  #     sans « bits_serveur= », code de retour toujours nul, rien qui depasse
+  #     le delai de curl ;
+  #   - licence Windows : tables ACPI de synthese. Une lecture qui se
+  #     tromperait d'offset afficherait une cle fausse sans que rien ne le
+  #     signale, et l'atelier ne s'en apercevrait qu'a la reinstallation.
+  tests-rapides:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: ./tests/bits-etat-test.sh
+      - run: ./tests/licence-windows-test.sh
 
   build:
     runs-on: ubuntu-24.04
@@ -355,6 +360,28 @@ jobs:
             echo "::error::la commande « inventaire » n_est plus definie"; fail=1
           fi
 
+          # Validation avant ecriture. killbit est lance avec --yes : la boite
+          # du recapitulatif est la SEULE confirmation de cette image, et le
+          # bouton par defaut doit rester « Annuler ». Un retour au --pause
+          # d_avant relancerait des effacements sans que personne ne valide.
+          if sudo grep -q -- '--defaultno --yes-label "Effacer maintenant"' /mnt/sq/usr/local/sbin/killbit-guide.sh; then
+            echo "  OK       front : effacement soumis a une validation explicite"
+          else
+            echo "::error::le front n_attend plus de validation avant d_effacer"; fail=1
+          fi
+          if sudo grep -q -- '--pause' /mnt/sq/usr/local/sbin/killbit-guide.sh; then
+            echo "::error::le front a repris un decompte : un effacement partirait seul"; fail=1
+          else
+            echo "  OK       front : aucun decompte, aucun depart automatique"
+          fi
+          # La configuration est lue AVANT la saisie de l_identifiant : c_est
+          # la seule occasion de relever la licence Windows du poste.
+          if sudo grep -q 'configuration_ecran "$liste" ||' /mnt/sq/usr/local/sbin/killbit-guide.sh; then
+            echo "  OK       front : configuration affichee avant la saisie"
+          else
+            echo "::error::le front n_affiche plus la configuration avant la saisie"; fail=1
+          fi
+
           if sudo grep -q '^front=guide$' /mnt/sq/etc/killbit-image-release; then
             echo "  OK       front=guide declare dans /etc/killbit-image-release"
           else
@@ -491,9 +518,10 @@ jobs:
             echo "ISO live hybride BIOS + UEFI, base Debian 13, embarquant killbit."
             echo "Image **console seule** : ni serveur X ni gestionnaire de fenêtres."
             echo
-            echo "Une seule question est posée par poste : **l'identifiant**. Le"
-            echo "récapitulatif reste ensuite 8 secondes à l'écran, décompte visible,"
-            echo "puis l'effacement part seul. \`Echap\` pendant le décompte annule."
+            echo "Trois écrans par poste : la **configuration** du poste (mémoire,"
+            echo "supports, **licence Windows** du firmware), la saisie de"
+            echo "**l'identifiant**, puis le récapitulatif. **Rien ne part tout seul** :"
+            echo "l'effacement attend que « Effacer maintenant » soit choisi."
             echo
             echo "**Pour reprendre la main en ligne de commande : \`Ctrl+Alt+F2\`** —"
             echo "console déjà connectée en root, utilisable à tout moment, y compris"

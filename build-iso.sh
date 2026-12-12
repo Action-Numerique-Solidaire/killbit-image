@@ -20,10 +20,11 @@ CHROOT="$WORK_ROOT/chroot"
 ISO_STAGE="$WORK_ROOT/iso"
 DISTRO="${KILLBIT_DISTRO:-trixie}"
 MIRROR="${KILLBIT_MIRROR:-http://deb.debian.org/debian}"
-# Une seule image, un seul front : le front ncurses (dialog) qui ne demande que
-# l'identifiant du poste, puis lance killbit avec --yes. Aucune confirmation, ni
-# de killbit ni du front : le recapitulatif n'est qu'un decompte de quelques
-# secondes, annulable par Echap.
+# Une seule image, un seul front : le front ncurses (dialog). Trois ecrans par
+# poste — la configuration du poste (dont la licence Windows du firmware), la
+# saisie de l'identifiant, puis un recapitulatif a VALIDER. killbit est ensuite
+# lance avec --yes et ne pose plus aucune question : cette validation est donc
+# la seule de l'image, et rien ne part tout seul.
 #
 # Il y a eu deux images jusqu'a la v0.2.0, l'une guidee et l'autre rendant
 # simplement un shell. Elles ne differaient que par ce qui s'executait sur

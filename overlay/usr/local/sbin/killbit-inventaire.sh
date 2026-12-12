@@ -14,8 +14,9 @@
 #     collee, qui s'efface ou se decolle.
 #
 # Ce rapport est ecrit en tete du journal de chaque passage, et son resume
-# s'affiche dans le recapitulatif, avant le decompte — donc avant qu'il ne soit
-# trop tard pour noter quoi que ce soit.
+# s'affiche sur le PREMIER ecran du front, avant meme la saisie de
+# l'identifiant — donc avant qu'il ne soit trop tard pour noter quoi que ce
+# soit.
 #
 # Usage :
 #   killbit-inventaire.sh              rapport complet
@@ -27,8 +28,11 @@
 # Aucune ecriture, aucun effacement : ce script ne fait que lire.
 set -uo pipefail
 
-MSDM=/sys/firmware/acpi/tables/MSDM
-SLIC=/sys/firmware/acpi/tables/SLIC
+# Les deux tables ACPI qui portent la licence Windows. Les variables permettent
+# de pointer ailleurs que sur le vrai firmware : c'est ce dont se sert
+# tests/licence-windows-test.sh, qui fabrique des tables de synthese.
+MSDM="${KILLBIT_MSDM:-/sys/firmware/acpi/tables/MSDM}"
+SLIC="${KILLBIT_SLIC:-/sys/firmware/acpi/tables/SLIC}"
 
 # dmidecode -s rend parfois les valeurs de remplissage laissees par le
 # fabricant de la carte. Elles n'apprennent rien et encombrent l'ecran.

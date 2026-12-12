@@ -45,17 +45,21 @@ sha256sum -c killbit-live.iso.sha256
 
 ## Au démarrage
 
-Le poste démarre directement sur un front en texte plein écran. L'opérateur
-saisit l'identifiant qui figure sur l'étiquette QRcode, et c'est **le seul geste
-demandé** : le front affiche alors un récapitulatif — identifiant, **modèle,
-mémoire, licence Windows et état du Wi-Fi**, serveur de remontée, adresse
-réseau, et **la liste des disques qui vont être effacés**, avec leur nature —
-pendant **8 secondes**, décompte à l'écran, puis l'effacement part de lui-même.
+Le poste démarre directement sur un front en texte plein écran, en trois
+écrans :
 
-Aucune confirmation n'est attendue : killbit est appelé avec `--yes` et ne
-demande plus rien, méthode d'effacement comprise (*Purge* par défaut). `Echap`
-pendant le décompte annule ; `Entrée` le raccourcit. La sortie de killbit est
-journalisée dans `/var/log/killbit/`.
+1. **la configuration du poste** — modèle, mémoire, supports avec leur nature,
+   état du Wi-Fi, et la **licence Windows inscrite dans le firmware**, à
+   relever avant qu'il ne soit trop tard ;
+2. **l'identifiant**, celui de l'étiquette QRcode : 11 chiffres ;
+3. **le récapitulatif**, qui attend une validation.
+
+**Rien ne part tout seul.** Il n'y a pas de décompte : tant que `Effacer
+maintenant` n'a pas été choisi, aucun octet n'est écrit, et le bouton par
+défaut est `Annuler`. killbit étant appelé avec `--yes`, il ne posera plus
+aucune question ensuite, méthode d'effacement comprise (*Purge* par défaut) :
+cette validation est la seule de l'image, et c'est pourquoi elle est formelle.
+La sortie de killbit est journalisée dans `/var/log/killbit/`.
 
 Si aucun disque n'est visible, le front le dit et ne propose pas d'effacer.
 Le menu de fin enchaîne sur le poste suivant, le rapport de configuration, un
@@ -85,9 +89,8 @@ que fait le front ne peut la bloquer. `Ctrl+Alt+F3` en donne une seconde.
 `Ctrl+Alt+F1` ramène au front, intact — le noyau conserve le contenu de chaque
 console.
 
-Ce rappel est écrit dans la bordure basse de **chaque** boîte du front, y
-compris pendant le décompte : une sortie que personne ne connaît n'est pas une
-sortie.
+Ce rappel est écrit dans la bordure basse de **chaque** boîte du front : une
+sortie que personne ne connaît n'est pas une sortie.
 
 Deux autres chemins, qui supposent que le front a la main : `Echap` sur l'écran
 de saisie, et « Shell » dans le menu de fin de passage. La commande `guide`
@@ -372,12 +375,14 @@ debootstrap sans snapd. Debian fournit de vrais `.deb`.
 
 - **Secure Boot doit être désactivé** dans le firmware : le chargeur UEFI n'est
   pas signé. Le support de `shim-signed` est possible mais non implémenté.
-- **L'image lance `killbit --yes` sans confirmation.** Elle ne pose qu'une
-  question, l'identifiant du poste ; le récapitulatif n'est qu'un décompte de
-  8 secondes, annulable par `Echap`. C'est son intérêt en atelier et son risque :
-  un identifiant saisi sur le mauvais poste efface le mauvais poste, et il n'y a
-  plus de garde-fou à part ce décompte. Pour un passage avec les confirmations de
-  killbit, `Ctrl+Alt+F2` puis la commande de l'historique, sans `--yes`.
+- **L'image lance `killbit --yes`** : une fois le récapitulatif validé, il n'y
+  a plus aucune question, ni méthode d'effacement à choisir, ni confirmation
+  avant écriture. Le garde-fou tient donc entier dans cette validation — et
+  dans le fait qu'elle est explicite, sans décompte, bouton par défaut sur
+  `Annuler`. Ce qu'elle ne peut pas rattraper : un identifiant **juste** saisi
+  sur le **mauvais poste** efface le mauvais poste. Pour un passage avec les
+  confirmations de killbit, `Ctrl+Alt+F2` puis la commande de l'historique,
+  sans `--yes`.
 - **Les quatre dépendances de compilation sont des paquets vides.** Le critère
   de killbit est satisfait, sa fonction ne l'est pas : rien dans l'image ne
   compile. C'est sans conséquence aujourd'hui — il n'appelle aucun compilateur —
@@ -428,13 +433,17 @@ workflow vérifie que :
   demandé ;
 - les images **démarrent réellement**, en BIOS et en UEFI, dans QEMU, les deux
   amorçages menés en parallèle ;
-- le **front ncurses s'affiche, réagit, et part tout seul** : le test attend que
-  l'écran devienne bleu — `dialog` peint le fond, une console en texte jamais —
-  tape un identifiant au clavier du poste via le moniteur QEMU, vérifie que
-  l'écran change, puis **ne frappe plus rien** et vérifie que le bleu quitte
-  l'écran de lui-même : c'est le décompte qui arrive au bout. La machine
-  virtuelle est coupée aussitôt, isolée du réseau (`restrict=on`) et n'a qu'un
-  fichier creux temporaire comme disque ;
+- le **front ncurses s'affiche, réagit, et ne part PAS tout seul** : le test
+  attend que l'écran devienne bleu — `dialog` peint le fond, une console en
+  texte jamais —, traverse l'écran de configuration, tape un identifiant au
+  clavier du poste via le moniteur QEMU, vérifie que l'écran change à chaque
+  fois, puis **ne frappe plus rien pendant 25 secondes** et vérifie que le
+  récapitulatif est **toujours là** : c'est la promesse de l'image depuis
+  qu'il n'y a plus de décompte. Il valide alors `Effacer maintenant` et
+  vérifie que le bleu quitte l'écran, parce que killbit prend la console. Un
+  front qui partirait seul, comme un front qui ne partirait jamais, échoue.
+  La machine virtuelle est coupée aussitôt, isolée du réseau (`restrict=on`)
+  et n'a qu'un fichier creux temporaire comme disque ;
 - la **sortie de secours fonctionne vraiment** : le test envoie `Ctrl+Alt+F2` au
   clavier du poste, vérifie que le bleu quitte l'écran, et que l'invite de
   l'image y est — elle écrit `killbit` en **rouge vif**, ce qui ne peut
