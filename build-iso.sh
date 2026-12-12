@@ -394,7 +394,12 @@ else
   # autres sont du travail jete, 8 a 15 s chacune selon la machine.
   #
   # On gele donc la regeneration automatique pendant toute la phase apt, et on
-  # en fait une seule, a la fin, quand le contenu du chroot est definitif.
+  # en fait une a la fin, quand le contenu du chroot est definitif.
+  #
+  # Il en reste DEUX sur une construction a froid, pas une : le reglage
+  # « update_initramfs=no » exempte explicitement l'installation d'un noyau, et
+  # le postinst de linux-image en genere donc une au passage. Sur un chroot
+  # reutilise, ou le noyau est deja la, il n'en reste bien qu'une.
   #
   # initramfs-tools est installe seul d'abord, et c'est volontaire : sans noyau,
   # son installation ne declenche aucune generation, et le fichier de
@@ -688,7 +693,7 @@ if [[ "$KILLBIT_RAPIDE" == "1" ]] && compgen -G "$CHROOT/boot/initrd.img-*" >/de
   # est exactement celui qu'on regenererait.
   log "Construction rapide : initramfs repris tel quel"
 else
-  log "Generation de l'initramfs (une seule, avec le support live-boot)"
+  log "Generation de l'initramfs (la derniere, avec le support live-boot)"
   sed -i 's/^update_initramfs=.*/update_initramfs=yes/' \
     "$CHROOT/etc/initramfs-tools/update-initramfs.conf"
   rm -f "$CHROOT"/boot/initrd.img-*

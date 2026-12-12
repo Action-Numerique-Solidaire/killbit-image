@@ -318,7 +318,8 @@ passé de 22 à 18 : **23 secondes de construction en moins pour 0,3 Mo**, le
 niveau 22 ne rendant rien (tableau complet dans
 [docs/CONSTRUCTION.md](docs/CONSTRUCTION.md)). Les 57 s reprises sur la
 construction viennent de là et de l'initramfs, qui était régénéré quatre fois
-par construction au lieu d'une.
+par construction — une seule compte. Il en reste deux à froid (l'installation
+du noyau en impose une) et une seule sur un chroot réutilisé.
 
 Les 106 Mo repris entre les deux dernières colonnes viennent de deux endroits,
 chacun mesuré sur le même chroot :

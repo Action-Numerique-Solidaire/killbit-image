@@ -44,7 +44,7 @@ debootstrap trixie  ──►  chroot minimal
 | 6 | `grub-mkstandalone` **dans le chroot** | Produit `BOOTX64.EFI` puis une image FAT `efi.img`. Fait dans le chroot, l'hôte n'a donc besoin ni de `grub-efi-amd64-bin` ni de `mtools`. |
 | 6bis | Extraire `isolinux.bin`, `isohdpfx.bin` et les `*.c32` | Les sortir du chroot **maintenant** est ce qui permet de purger juste après les paquets qui les fournissent. Lus plus tard, ils auraient imposé de garder 37 Mo d'outils de fabrication dans l'image livrée. |
 | 6ter | Purge des paquets de fabrication, de la doc, des pages de manuel et des locales non françaises | Une image d'effacement hors ligne n'a pas besoin de `mtools` ni de pages de manuel. |
-| 6quater | `update-initramfs -c -k all`, **une seule fois** | Le contenu du chroot est définitif : live-boot est là, les outils de fabrication sont partis. Le réglage par défaut est rétabli avant, pour ne pas livrer une image où `update-initramfs` serait silencieusement désactivé. |
+| 6quater | `update-initramfs -c -k all`, **la dernière et la seule qui compte** | Le contenu du chroot est définitif : live-boot est là, les outils de fabrication sont partis. Le réglage par défaut est rétabli avant, pour ne pas livrer une image où `update-initramfs` serait silencieusement désactivé. |
 | 7 | `mksquashfs` | `zstd` niveau **18**, **blocs de 1 Mo**. zstd décompresse plusieurs fois plus vite que `xz`, ce qui raccourcit autant le démarrage chez l'opérateur que les tests d'amorçage ; le noyau Debian 13 déclare `CONFIG_SQUASHFS_ZSTD=y`. Le bloc compte beaucoup, le niveau aussi mais pas où on croyait : voir les deux tableaux de mesures plus bas. |
 | 8 | Menus isolinux et GRUB | Un menu par mode d'amorçage. |
 | 9 | `xorriso` | Assemble l'ISO avec **deux entrées El Torito**. |
@@ -82,9 +82,15 @@ purge des paquets de fabrication. Seule la dernière finit dans l'image ; les
 trois autres sont du travail jeté, 8 à 15 s chacune. `initramfs-tools` est
 désormais installé seul d'abord — sans noyau, son installation ne déclenche
 rien —, sa configuration passe à `update_initramfs=no` pendant toute la phase
-apt, et la génération se fait une seule fois, à la fin, quand le contenu du
-chroot est définitif. Le réglage est rétabli juste avant, pour ne pas livrer
-une image où une mise à jour de noyau échouerait en silence.
+apt, et la génération se fait à la fin, quand le contenu du chroot est
+définitif. Le réglage est rétabli juste avant, pour ne pas livrer une image où
+une mise à jour de noyau échouerait en silence.
+
+Il en reste **deux** sur une construction à froid, pas une :
+`update_initramfs=no` exempte explicitement l'installation d'un noyau, et le
+`postinst` de `linux-image` en génère donc une au passage. Sur un chroot
+réutilisé, où le noyau est déjà là, il n'en reste bien qu'une. Mesuré : quatre
+avant, deux en CI et une en local après.
 
 **Le niveau 22 du squashfs ne rendait rien.** Même chroot, blocs de 1 Mio,
 8 cœurs, même contenu à chaque fois :
@@ -106,9 +112,28 @@ bon : 6 Mo pour passer à 17, 15 Mo pour passer à 15. Le 18 est donc le dernier
 niveau gratuit, et c'est celui retenu. `KILLBIT_SQUASHFS_LEVEL=15` reste là
 pour une image d'essai qu'on ne publie pas.
 
-**Résultat mesuré** : construction locale sur chroot réutilisé **155 s → 98 s**,
-ISO 323 → 324 Mo. Les deux étapes qui dominent maintenant sont le squashfs
-(51 s) et la génération de l'initramfs (15 s).
+**Résultat mesuré**, les trois corrections ensemble :
+
+| | avant | après |
+|---|---|---|
+| Construction locale, chroot réutilisé | 155 s | **98 s** |
+| Construction de l'ISO sur la CI (chroot neuf) | 141 s | **72 s** |
+| Étapes de test sur la CI | 222 s | **102 s** |
+| **Job `build` de la CI, bout en bout** | **6 min 47 s** | **3 min 31 s** |
+
+L'ISO passe de 323 à 324 Mo. En CI, les étapes qui dominent maintenant sont
+le squashfs (24 s), l'installation des paquets (23 s) et `debootstrap` (14 s) ;
+en local, le squashfs (51 s) et la génération de l'initramfs (15 s).
+
+Ce qui reste n'est plus du gaspillage mais du volume : 700 Mo installés, dont
+**267 Mo de micrologiciels** et 108 Mo de modules noyau. Les compresser prend
+le temps que ça prend. Écarter les micrologiciels des cartes Wi-Fi 6/6E/7
+(`ath11k`, `ath12k`, `rtw89`) ramènerait le squashfs de 266 à 236 Mio et de
+53 à 41 s, mesuré — mais ce sont les cartes des portables de 2021-2022, qui
+arrivent aujourd'hui dans un circuit de réemploi, et un poste dont la carte
+marche serait alors remonté « wifi non opérationnel ». Douze secondes de
+construction ne valent pas cette mesure fausse : voir *Le Wi-Fi : écarté, puis
+réintégré sur constat d'erreur*.
 
 ### Le réglage du bloc, mesuré
 
