@@ -80,6 +80,33 @@ rapport complet depuis une console.
 Ce rapport ne part pas au serveur : celui que killbit envoie est composé par le
 binaire, auquel l'image ne peut rien ajouter.
 
+### L'heure du poste
+
+killbit contacte son serveur **en HTTPS avant d'écrire**, et sort en code 1
+s'il n'y arrive pas. Une horloge dans le passé fait échouer la vérification du
+certificat du serveur : le passage s'arrête sur
+`SSL certificate or SSH remote key was not ok` (libcurl 60) sans rien effacer,
+et rien à l'écran ne nomme l'heure. C'est la panne vue à l'atelier le
+2026-12-12, sur un poste dont l'horloge du firmware avait reculé.
+
+Deux filets depuis, et il en faut deux :
+
+- **au démarrage**, `killbit-horloge.service` relève l'heure jusqu'à la date de
+  construction de l'image si elle lui est antérieure. Hors ligne, immédiat. Il
+  n'y a aucun risque à reculer une horloge juste : le plancher n'avance jamais
+  que vers l'avant ;
+- **dès que le réseau répond**, `systemd-timesyncd` donne l'heure juste. C'est
+  lui, et lui seul, qui couvre une image vieille de plus de 90 jours — passé ce
+  délai, le certificat du serveur a été renouvelé et le plancher le précède.
+
+L'heure et son verdict figurent dans le rapport de configuration, donc sur le
+premier écran du front : `Horloge : 2026-12-12 12:34 UTC, synchronisee (NTP)`,
+ou `EN RETARD de 3938 j : HTTPS impossible` quand il reste quelque chose à
+corriger. Vérifié en machine virtuelle, horloge du firmware réglée sur 2016 :
+systemd la remonte d'abord à sa propre époque de compilation (2026-04-13, huit
+mois avant le certificat du serveur — insuffisant), le plancher à la date de
+construction, puis le NTP à l'heure réelle.
+
 ## Reprendre la main en ligne de commande
 
 **`Ctrl+Alt+F2`** bascule sur une console déjà connectée en root. Elle est

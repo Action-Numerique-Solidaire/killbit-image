@@ -286,8 +286,55 @@ veut relire chaque étape plutôt qu'enchaîner les postes.
 | `Impossible de contacter le serveur` **sur un poste démarré par le réseau (PXE)** | Le poste a bien une adresse mais ne résout aucun nom. L'image le corrige d'elle-même depuis la `v0.3.1` (service `killbit-dns-netboot`). Sur une image plus ancienne : `Ctrl+Alt+F2`, puis `resolvectl dns <carte> <ip_du_serveur_dns>` (la carte et le DNS sont dans `/run/net-*.conf`), et reprendre le poste |
 | Un disque n'apparaît pas dans la liste | Contrôleur en mode RAID dans le firmware : basculez-le en AHCI |
 | killbit refuse d'effacer un disque | Lisez le message : un disque gelé par le firmware (`frozen`) demande un cycle de veille/réveil |
+| `SSL certificate or SSH remote key was not ok`, et killbit sort en code 1 | L'heure du poste. Voir la section dédiée après ce tableau : rien n'a été effacé, et deux commandes suffisent à le débloquer |
 | killbit rapporte un Wi-Fi non opérationnel | Voir la section dédiée juste après ce tableau : le rapport de configuration donne la réponse sur le poste même |
 | L'effacement est parti alors que vous relisiez l'écran | Ne peut plus arriver depuis la `v0.5.0` : il n'y a plus de décompte, le récapitulatif attend `Effacer maintenant`. Sur une image antérieure, le décompte de 8 secondes partait seul |
+
+### `SSL certificate ... was not ok` : l'heure du poste
+
+**Ce que dit le message.** C'est le texte que libcurl rend pour son erreur 60 :
+la vérification du certificat du serveur a échoué. killbit joint son serveur
+**avant** d'écrire, donc le passage s'arrête là, en code 1, **sans avoir
+effacé quoi que ce soit**.
+
+**La cause, dans l'immense majorité des cas : l'horloge du poste est dans le
+passé.** Le certificat du serveur a été émis à une date donnée ; une machine
+qui se croit en 2016 le voit comme *pas encore valide* et refuse la connexion.
+Sur un poste à reconditionner, la pile CMOS est morte ou le firmware a été
+remis à zéro : l'heure fausse est la règle, pas l'exception.
+
+**Vérifier, depuis `Ctrl+Alt+F2` :**
+
+```
+date -u
+curl -v https://actionnumeriquesolidaire.org 2>&1 | grep -i certificate
+```
+
+- la date est fausse ⇒ c'est bien l'horloge ;
+- la date est juste et le message dit `unable to get local issuer
+  certificate` ⇒ ce n'est pas l'horloge, mais un équipement du réseau qui
+  intercepte le HTTPS. À signaler, l'image n'y peut rien.
+
+**Débloquer le poste :**
+
+```
+date -s "2026-12-12 15:00"
+guide
+```
+
+et reprendre le passage. Rien n'a été effacé, il n'y a rien à rattraper.
+
+**Depuis la `v0.5.2`, cela ne devrait plus se produire** : l'image relève
+elle-même l'heure au démarrage jusqu'à sa date de construction, puis la
+synchronise par NTP dès que le réseau répond. La ligne `Horloge` du premier
+écran dit où on en est :
+
+| Ligne affichée | Ce que ça veut dire |
+|---|---|
+| `2026-12-12 12:34 UTC, synchronisee (NTP)` | L'heure est juste, rien à faire |
+| `2026-12-12 12:29 UTC, plancher de l image` | Le NTP n'a pas (encore) répondu ; l'heure est celle de la construction de l'image. Suffisant tant que l'image a moins de 90 jours |
+| `EN RETARD de 3938 j : HTTPS impossible` | Le plancher n'a pas fonctionné — image antérieure à la `v0.5.2`, ou date de construction illisible. Régler l'heure à la main |
+| `EN AVANCE de 26317 j : HTTPS impossible` | Horloge très en avance (pile morte, firmware remis à zéro). Régler l'heure à la main : rien ne peut la reculer automatiquement |
 
 ### Un Wi-Fi rapporté non opérationnel
 
@@ -335,7 +382,7 @@ consoles déjà connectées en root, et tous les outils habituels sont présents
 `ip`, `nmcli`, et — depuis la `v0.3.1` — `ping`, `nslookup`, `dig` et `host`,
 et — depuis la `v0.4.0` — `rfkill` et `iw` pour le sans-fil.
 La commande `aide` réaffiche l'écran d'aide, `guide` ramène au front,
-`inventaire` rend le rapport de configuration.
+`inventaire` rend le rapport de configuration, dont la section *Horloge*.
 
 > Les consoles `F4` à `F6` existent aussi, mais elles demandent une connexion
 > que personne ne peut franchir : le compte root de l'image n'a pas de mot de

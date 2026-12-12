@@ -30,6 +30,18 @@ ACCUEIL_TEXTE=/usr/local/sbin/killbit-session.sh
 # complete est ecrite en tete du journal du passage. Le front reste utilisable
 # si le fichier manque — une image plus ancienne, par exemple.
 INVENTAIRE=/usr/local/sbin/killbit-inventaire.sh
+# L'heure du poste, en une ligne. Elle sert a deux endroits : le resume de
+# l'inventaire, qui la porte deja, et le message d'echec de killbit — une
+# horloge dans le passe est la seule cause d'echec qui ne se voie nulle part
+# ailleurs. Voir killbit-horloge.sh.
+HORLOGE=/usr/local/sbin/killbit-horloge.sh
+horloge() {
+  if [[ -x "$HORLOGE" ]]; then
+    "$HORLOGE" --resume
+  else
+    date -u '+%Y-%m-%d %H:%M UTC'
+  fi
+}
 # Remontee d'etat vers le serveur BITS, pour son onglet « Postes ». N'a d'effet
 # que sur un poste demarre par le reseau DEPUIS BITS : c'est son menu PXE qui
 # ajoute « bits_serveur= » a la ligne du noyau. Partout ailleurs — cle USB,
@@ -336,9 +348,23 @@ effacer() {
   if [[ "$rc" -eq 0 ]]; then
     bits_attendu "$id" "Termine" 100 "killbit a rendu le code 0" "succès"
   else
-    bits_attendu "$id" "Termine" "" "killbit a rendu le code $rc" "échec"
+    # Le verdict d'horloge part avec l'échec : vu de BITS, c'est la difference
+    # entre « code 1 » et « code 1, et voila pourquoi ». Le champ est tronque a
+    # 200 caracteres par killbit-bits.sh, les deux tiennent largement.
+    bits_attendu "$id" "Termine" "" "killbit a rendu le code $rc -- horloge : $(horloge)" "échec"
   fi
   printf '\n== killbit a rendu le code %s\n' "$rc"
+  # Un echec de killbit est muet sur sa cause une fois l'ecran defile. Les deux
+  # causes vues a l'atelier sont affichees ici, la premiere parce qu'elle est
+  # invisible autrement : une horloge dans le passe fait echouer la verification
+  # du certificat du serveur, killbit rend « SSL certificate or SSH remote key
+  # was not ok » (libcurl 60) et sort en code 1 sans rien ecrire.
+  if [[ "$rc" -ne 0 ]]; then
+    printf '== Aucun disque n a ete efface. Deux causes a verifier :\n'
+    printf '==  1. l heure du poste -- %s\n' "$(horloge)"
+    printf '==     si elle est fausse : date -s "AAAA-MM-JJ HH:MM" puis recommencer\n'
+    printf '==  2. le reseau ou le serveur -- %s\n' "$report_url"
+  fi
   printf '== Appuyer sur Entree pour revenir au menu.\n'
   read -r _
   return "$rc"

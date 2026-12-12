@@ -1,0 +1,30 @@
+# Plancher de l'horloge : au démarrage, l'heure du poste ne peut pas être plus
+# ancienne que l'image qui vient de démarrer. Voir killbit-horloge.sh pour le
+# pourquoi — un poste dont la pile CMOS est morte échoue sur la vérification du
+# certificat du serveur, killbit sort en code 1 et aucun disque n'est effacé.
+#
+# Ordonné avant le marqueur de disponibilité, avant les consoles et avant
+# NetworkManager : quand le front s'affiche, et a fortiori quand killbit part,
+# l'heure est déjà plancherée. systemd-timesyncd donne l'heure juste dès que le
+# réseau répond, avant ou après ce plancher — l'ordre n'importe pas, aucun des
+# deux ne recule l'horloge.
+#
+# Et surtout PAS de « Before=systemd-timesyncd.service » : timesyncd est voulu
+# par sysinit.target, que multi-user.target attend ; l'exiger après cette unité
+# ferme un cycle, et systemd tranche en SUPPRIMANT timesyncd. Mesuré en machine
+# virtuelle : « Ordering cycle found, skipping systemd-timesyncd.service » —
+# l'image perdait le NTP sans un mot, et il ne restait que le plancher.
+[Unit]
+Description=Plancher de l'horloge du poste sur la date de construction de l'image
+After=local-fs.target
+Before=killbit-ready.service getty.target NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/killbit-horloge.sh --plancher
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

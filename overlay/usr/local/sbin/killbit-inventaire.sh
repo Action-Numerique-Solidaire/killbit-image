@@ -24,6 +24,7 @@
 #   killbit-inventaire.sh --disques    la liste des supports, lisible
 #   killbit-inventaire.sh --licence    la licence Windows seule
 #   killbit-inventaire.sh --wifi       l'etat du Wi-Fi en une ligne
+#   killbit-inventaire.sh --horloge    l'heure du poste et son verdict
 #
 # Aucune ecriture, aucun effacement : ce script ne fait que lire.
 set -uo pipefail
@@ -33,6 +34,12 @@ set -uo pipefail
 # tests/licence-windows-test.sh, qui fabrique des tables de synthese.
 MSDM="${KILLBIT_MSDM:-/sys/firmware/acpi/tables/MSDM}"
 SLIC="${KILLBIT_SLIC:-/sys/firmware/acpi/tables/SLIC}"
+
+# L'heure du poste. Elle a sa place ici parce qu'elle decide du sort du passage
+# sans rien afficher d'elle-meme : une horloge dans le passe fait echouer la
+# verification du certificat du serveur, killbit sort en code 1, et aucun disque
+# n'est efface. Voir killbit-horloge.sh.
+HORLOGE="${KILLBIT_HORLOGE:-/usr/local/sbin/killbit-horloge.sh}"
 
 # dmidecode -s rend parfois les valeurs de remplissage laissees par le
 # fabricant de la carte. Elles n'apprennent rien et encombrent l'ecran.
@@ -304,12 +311,23 @@ windows_sur_disque() {
 # dialog de 74, et un modele a rallonge ne doit pas faire deborder — ni couper —
 # le recapitulatif qui s'affiche juste avant l'effacement. La ligne de licence
 # fait 51 colonnes au plus, la cle n'est donc jamais rognee.
+# Repli sur « date » quand l'image ne porte pas le script d'horloge : la ligne
+# reste affichee, sans verdict.
+horloge_resume() {
+  if [[ -x "$HORLOGE" ]]; then
+    "$HORLOGE" --resume
+  else
+    date -u '+%Y-%m-%d %H:%M UTC'
+  fi
+}
+
 resume() {
   {
     printf 'Modele  : %s\n' "$(poste_modele)"
     printf 'Memoire : %s\n' "$(memoire_resume)"
     printf 'Windows : %s\n' "$(licence_windows court)"
     printf 'Wi-Fi   : %s\n' "$(wifi_resume)"
+    printf 'Horloge : %s\n' "$(horloge_resume)"
   } | cut -c1-70
 }
 
@@ -361,6 +379,12 @@ complet() {
   printf '  journal du noyau (pilotes sans fil et micrologiciels) :\n'
   dmesg 2>/dev/null | grep -iE 'iwlwifi|ath[0-9]+k|ath9k|brcm|rtw|mt7|cfg80211|rfkill|firmware' \
     | tail -15 | sed 's/^/    /'
+  printf '\nHorloge\n'
+  if [[ -x "$HORLOGE" ]]; then
+    "$HORLOGE" --complet
+  else
+    printf '  heure systeme : %s UTC  (image sans killbit-horloge.sh)\n' "$(date -u '+%Y-%m-%d %H:%M')"
+  fi
   printf '\nReseau\n'
   ip -4 -o addr show scope global 2>/dev/null | awk '{printf "  %s : %s\n", $2, $4}'
   ip -6 -o addr show scope global 2>/dev/null | awk '{printf "  %s : %s\n", $2, $4}'
@@ -372,6 +396,7 @@ case "${1:-}" in
   --disques) disques_liste ;;
   --licence) licence_windows; printf '\n' ;;
   --wifi)    wifi_resume; printf '\n' ;;
+  --horloge) horloge_resume; printf '\n' ;;
   ''|--complet) complet ;;
-  *) printf 'Usage : %s [--complet|--resume|--disques|--licence|--wifi]\n' "${0##*/}" >&2; exit 2 ;;
+  *) printf 'Usage : %s [--complet|--resume|--disques|--licence|--wifi|--horloge]\n' "${0##*/}" >&2; exit 2 ;;
 esac

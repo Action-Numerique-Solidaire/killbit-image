@@ -55,7 +55,8 @@ jobs:
             overlay/usr/local/sbin/killbit-inventaire.sh \
             overlay/usr/local/sbin/killbit-bits.sh \
             tests/boot-test.sh tests/front-test.sh tests/netboot-dns-test.sh \
-            tests/bits-etat-test.sh tests/licence-windows-test.sh
+            tests/bits-etat-test.sh tests/licence-windows-test.sh \
+            tests/horloge-test.sh overlay/usr/local/sbin/killbit-horloge.sh
 
   # Les deux tests fonctionnels qui ne demandent ni image ni machine
   # virtuelle : ils tournent en parallele de la construction et rendent leur
@@ -73,6 +74,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./tests/bits-etat-test.sh
       - run: ./tests/licence-windows-test.sh
+      - run: ./tests/horloge-test.sh
 
   build:
     runs-on: ubuntu-24.04
@@ -395,6 +397,47 @@ jobs:
             echo "  OK       front=guide declare dans /etc/killbit-image-release"
           else
             echo "::error::/etc/killbit-image-release ne declare pas front=guide"; fail=1
+          fi
+
+          echo "--- l_heure du poste ---"
+          # Une horloge dans le passe fait echouer la verification du
+          # certificat du serveur : killbit rend « SSL certificate or SSH
+          # remote key was not ok » (libcurl 60), sort en code 1, et aucun
+          # disque n_est efface. C_est la panne du 2026-12-12 a l_atelier, sur
+          # une image qui n_avait aucune source d_heure. Les deux filets
+          # peuvent disparaitre sans bruit a la construction, d_ou ces
+          # controles.
+          hor=usr/local/sbin/killbit-horloge.sh
+          if sudo test -x "/mnt/sq/$hor"; then echo "  OK       $hor"
+          else echo "::error::image sans plancher d_horloge : $hor"; fail=1; fi
+          # Le plancher, hors ligne : l_heure ne peut pas preceder l_image.
+          if sudo test -L /mnt/sq/etc/systemd/system/multi-user.target.wants/killbit-horloge.service; then
+            echo "  OK       plancher d_horloge active au demarrage"
+          else
+            echo "::error::plancher d_horloge non active : un poste a pile morte echouera"; fail=1
+          fi
+          # L_heure juste, des que le reseau repond. Le lien d_activation est
+          # cherche sous tous les .wants : timesyncd se declare sous
+          # sysinit.target, et ce detail n_a pas a casser le controle.
+          if sudo find /mnt/sq/etc/systemd/system -name systemd-timesyncd.service -print -quit | grep -q .; then
+            echo "  OK       systemd-timesyncd active"
+          else
+            echo "::error::aucune synchronisation d_heure dans l_image"; fail=1
+          fi
+          st=$(sudo dpkg-query --admindir=/mnt/sq/var/lib/dpkg -W -f='${Status}' systemd-timesyncd 2>/dev/null || true)
+          if [ "$st" = "install ok installed" ]; then echo "  OK       paquet systemd-timesyncd"
+          else echo "::error::paquet systemd-timesyncd absent : $st"; fail=1; fi
+          # L_heure figure dans le rapport lu avant chaque effacement : c_est
+          # ce qui rend la panne visible a l_atelier au lieu d_etre muette.
+          if sudo grep -q 'killbit-horloge.sh' "/mnt/sq/$inv"; then
+            echo "  OK       rapport : l_heure du poste et son verdict"
+          else
+            echo "::error::le rapport n_affiche plus l_heure du poste"; fail=1
+          fi
+          if sudo grep -q 'killbit-horloge.sh' /mnt/sq/usr/local/sbin/killbit-guide.sh; then
+            echo "  OK       front : l_heure nommee quand killbit echoue"
+          else
+            echo "::error::le front ne nomme plus l_heure parmi les causes d_echec"; fail=1
           fi
 
           echo "--- le DNS d_un poste demarre par le reseau ---"

@@ -372,6 +372,64 @@ le format avant d'afficher quoi que ce soit. Deux conséquences pour l'atelier :
   celle-ci étant sur l'étiquette collée. Le rapport le dit explicitement, pour
   que l'étiquette soit relevée avant que la coque ne parte.
 
+### L'heure du poste décide du sort du passage
+
+Constaté à l'atelier le 2026-12-12 : killbit rendait
+`SSL certificate or SSH remote key was not ok` et sortait en code 1, sans rien
+effacer. C'est le texte de libcurl pour l'erreur 60,
+`CURLE_PEER_FAILED_VERIFICATION`. Mesures faites ce jour-là, dans le chroot de l'image :
+
+| Ce qui a été mesuré | Résultat |
+|---|---|
+| `curl https://actionnumeriquesolidaire.org` depuis le chroot | `http=200 ssl_verify=0` |
+| Magasin d'autorités de l'image | 148 certificats, ISRG Root X1 et X2 présents |
+| Les six hôtes présents dans les chaînes du binaire | tous vérifiés, 200 |
+| La même requête, horloge reculée (`faketime`) | `curl: (60) certificate is not yet valid` |
+| La chaîne du serveur, vérifiée `-attime` à 2026-11-01, 2024, 2016, 1970 | erreur 9, *certificate is not yet valid* |
+| Le binaire killbit embarqué par `v0.4.1`, `v0.5.0` et `v0.5.1` | **le même** : `d4954395…`, inchangé en amont depuis le 2026-11-30 |
+
+Donc : ni le magasin d'autorités, ni le serveur, ni la version de killbit. Le
+certificat du serveur a été émis le 19/11 à 08:17 UTC, et toute horloge
+antérieure le refuse. Ce sont des certificats Let's Encrypt de 90 jours, et les
+six hôtes du binaire ont tous été renouvelés dans les six dernières semaines :
+un poste en retard d'un mois échoue partout.
+
+Or l'image n'avait **aucune source d'heure** : ni `systemd-timesyncd`, ni
+`chrony`, ni `ntp` ; `hwclock.service` est masqué dans Debian ; pas de
+`/usr/lib/clock-epoch`. L'heure était celle du firmware, telle quelle — c'est
+exactement ce qui n'est pas fiable sur un poste à reconditionner.
+
+Deux filets, et il en faut deux :
+
+- `killbit-horloge.service` **relève** l'heure jusqu'à la date de construction
+  de l'image, au démarrage, hors ligne. Il n'avance l'horloge que vers l'avant :
+  une machine à l'heure juste n'est jamais reculée (c'est le contrôle central
+  de `tests/horloge-test.sh`) ;
+- `systemd-timesyncd` donne l'heure **juste** dès que le réseau répond. Coût
+  mesuré dans ce chroot : 1 paquet, 93 ko de `.deb`, 203 ko installés, aucune
+  dépendance nouvelle. C'est lui, et lui seul, qui couvre une image de plus de
+  90 jours, dont le plancher précéderait le certificat du jour.
+
+Vérifié en machine virtuelle, horloge du firmware réglée sur 2016 :
+
+```
+systemd la remonte d'abord a sa propre epoque de compilation .. 2026-04-13
+killbit-horloge la porte a la date de construction de l'image .. 2026-12-12 12:29
+systemd-timesyncd la porte a l'heure reelle ................... 2026-12-12 12:34
+```
+
+L'époque de systemd, huit mois avant le certificat du serveur, est la raison
+pour laquelle la panne existe malgré elle : systemd pose bien un plancher, mais
+trop bas.
+
+**Piège, tombé dedans une fois** : l'unité du plancher portait
+`Before=systemd-timesyncd.service`. timesyncd étant voulu par `sysinit.target`,
+que `multi-user.target` attend, cela ferme un cycle — et systemd le tranche en
+**supprimant timesyncd** : `Ordering cycle found, skipping
+systemd-timesyncd.service`. L'image perdait le NTP sans un mot, et il ne
+restait que le plancher. Vu dans le journal série d'une machine virtuelle, pas
+dans un test.
+
 ### Les prérequis sont déduits du binaire
 
 Rien n'a été deviné :
@@ -399,6 +457,7 @@ Les endpoints HTTPS trouvés dans les chaînes imposent le réseau et
 | `/etc/network` inexistant | `live-boot` affiche une erreur inquiétante au démarrage | Dossier vide dans l'overlay |
 | Trousseau Debian absent sur hôte Ubuntu | debootstrap échoue sur une erreur GPG peu claire | Détection précoce, message avec la commande qui corrige |
 | `set prefix` vers l'ISO dans le GRUB embarqué | **GRUB tombe sur son invite** : `configfile.mod not found`. L'ISO ne démarre pas en UEFI. | `search` seul ; `grub-mkstandalone` garde ses modules dans son memdisk |
+| Aucune source d'heure dans l'image | killbit rend `SSL certificate or SSH remote key was not ok` et sort en **code 1 sans rien effacer**, sur un poste dont l'horloge a reculé : le certificat du serveur est vu *pas encore valide*. Rien à l'écran ne nomme l'heure. | `systemd-timesyncd` dans les paquets, `killbit-horloge.service` comme filet hors ligne, et l'heure affichée au premier écran du front |
 | Deux noyaux dans un chroot réutilisé | **ISO de 414 Mo au lieu de 323**. Après une montée de version de `linux-image-amd64`, l'ancien noyau reste installé : 108 Mo de modules, 42 Mo d'initramfs et son `vmlinuz`, embarqués dans le squashfs pour rien. Une construction neuve n'a qu'un noyau : la CI ne pouvait pas l'attraper. | Étape « Purge des noyaux surnuméraires », avant la régénération de l'initramfs : tout `linux-image-<version>` que `linux-image-amd64` ne tire pas est purgé |
 
 ---
@@ -418,6 +477,8 @@ racine du chroot.
 | `usr/local/sbin/killbit-guide.sh` | Front ncurses (`dialog`) : configuration du poste, saisie de l'identifiant, récapitulatif **à valider** (pas de décompte), `killbit --yes`, journal dans `/var/log/killbit/`. Rappelle `Ctrl+Alt+F2` dans la bordure basse de chaque boîte. |
 | `etc/systemd/system/killbit-ready.service` | Émet `KILLBIT-IMAGE-READY` sur la console série. C'est ce que le test d'amorçage attend. |
 | `usr/local/sbin/killbit-inventaire.sh` | Rapport de configuration lu **avant** l'effacement : mémoire emplacement par emplacement (`dmidecode -t 17`), disques avec leur nature, licence Windows OEM du firmware (table ACPI `MSDM`, sinon marqueur `SLIC`), section Wi-Fi (`lspci`, `rfkill`, `nmcli`, `iw`, journal du noyau), adresses IP. `--resume` en rend les quatre lignes du récapitulatif, `--disques` la liste des supports, `--licence` la seule licence. Ne lit que le matériel, n'écrit rien. |
+| `usr/local/sbin/killbit-horloge.sh` | Plancher et verdict d'horloge. `--plancher` avance l'heure jusqu'au `built=` de `/etc/killbit-image-release` si elle lui est antérieure, **jamais l'inverse** ; `--resume` rend la ligne `Horloge` du front ; `--complet` la section du rapport. `KILLBIT_RELEASE`, `KILLBIT_HORLOGE_MAINTENANT`, `KILLBIT_HORLOGE_REGLER` et `KILLBIT_HORLOGE_NTP` le rendent testable sans toucher à l'horloge de la machine. |
+| `etc/systemd/system/killbit-horloge.service` | Lance le plancher avant le marqueur de disponibilité, les consoles et NetworkManager. Surtout **pas** `Before=systemd-timesyncd.service` : voir le piège du cycle plus haut. |
 | `usr/local/sbin/killbit-bits.sh` | Remontée d'état au serveur BITS (`POST <bits_serveur>/api/postes/etat`, en-tête `X-BITS-Requete: 1`). L'adresse est lue sur la ligne du noyau (`bits_serveur=`, posé par le menu PXE de BITS) et validée avant usage ; absente, le script sort aussitôt. Rend **toujours** 0, ne parle jamais sur la sortie standard, `curl -m 5` : il ne peut ni bloquer ni ralentir un effacement. `KILLBIT_BITS_CMDLINE` permet de le tester hors d'un poste réel. |
 | `usr/local/sbin/killbit-dns-netboot.sh` | Donne à `systemd-resolved` le DNS reçu en DHCP par l'initramfs quand le poste a démarré par le réseau. Sans lui, un poste en PXE/NFS ne résout plus aucun nom. |
 | `etc/systemd/system/killbit-dns-netboot.service` | Lance le précédent, conditionné à la présence de `/run/net-*.conf`, avant le marqueur de disponibilité et avant les consoles. |
@@ -613,6 +674,23 @@ Le script démarre l'ISO dans QEMU et attend le marqueur `KILLBIT-IMAGE-READY`.
 Il surveille aussi les motifs d'échec (`Kernel panic`, `emergency mode`…) pour
 échouer tout de suite plutôt qu'au bout du délai. Il utilise KVM si disponible,
 sinon l'émulation — environ deux minutes et demie dans ce cas.
+
+Trois tests ne demandent **ni image ni machine virtuelle** et rendent leur
+verdict en quelques secondes. La CI les mène en parallèle de la construction :
+
+```bash
+tests/bits-etat-test.sh        # remontee BITS : faux serveur en python
+tests/licence-windows-test.sh  # licence Windows : tables ACPI de synthese
+tests/horloge-test.sh          # plancher d'horloge et verdict
+```
+
+Le dernier ne touche **jamais** à l'heure de la machine qui l'exécute :
+`KILLBIT_HORLOGE_MAINTENANT` impose l'heure vue par le script,
+`KILLBIT_HORLOGE_REGLER` remplace `date -s` par une commande qui se contente
+d'écrire ce qu'elle aurait réglé. Son contrôle central n'est pas qu'une horloge
+en retard soit avancée, mais qu'une horloge **juste ne soit jamais reculée** :
+un plancher qui ramènerait chaque poste à la date de construction de l'image
+casserait le NTP au lieu de le secourir.
 
 ### Le front guidé
 

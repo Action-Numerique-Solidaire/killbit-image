@@ -135,6 +135,22 @@ PACKAGES=(
   dmidecode pciutils usbutils lshw
   # réseau
   ca-certificates curl iproute2 systemd-resolved
+  # systemd-timesyncd : l'heure juste dès que le réseau répond. Ajouté après
+  # l'échec du 2026-12-12 à l'atelier — killbit rendait « SSL certificate or
+  # SSH remote key was not ok », c'est-à-dire libcurl 60, sur un poste dont
+  # l'horloge précédait l'émission du certificat du serveur (19/11 08:17 UTC).
+  # L'image n'avait aucune source d'heure : hwclock.service est masqué dans
+  # Debian, systemd ne porte pas de /usr/lib/clock-epoch ici, et l'heure était
+  # donc celle du firmware — ce qui n'est pas fiable sur un poste dont la pile
+  # CMOS est morte. Les certificats du serveur durent 90 jours : sans heure
+  # juste, aucune remontée n'est possible et killbit sort en code 1 sans rien
+  # effacer. Coût mesuré dans ce chroot : 1 paquet, 93 ko de .deb, 203 ko
+  # installés, aucune dépendance nouvelle.
+  #
+  # Le filet hors ligne qui l'accompagne est killbit-horloge.service : il pose
+  # un plancher sur l'horloge, la date de construction de l'image, avant que le
+  # front ne s'affiche — pour le cas où le NTP ne passe pas.
+  systemd-timesyncd
   # diagnostic réseau à la main. Quand le front affiche « Impossible de
   # contacter le serveur », deux questions se posent dans cet ordre : le réseau
   # répond-il, et le nom se résout-il ? Sans ces deux commandes il n'y avait rien
@@ -593,6 +609,19 @@ in_chroot systemctl enable NetworkManager.service systemd-resolved.service killb
 # sans lui, un poste démarré en PXE/NFS échoue sur « Impossible de contacter
 # le serveur » sans rien effacer.
 in_chroot systemctl enable killbit-dns-netboot.service
+# L'heure, avant tout le reste : sans elle la vérification du certificat du
+# serveur échoue et le passage sort en code 1 sans rien effacer. Le plancher est
+# hors ligne et immédiat, timesyncd donne l'heure juste dès que le réseau
+# répond. Les deux, parce qu'aucun des deux ne suffit : le plancher ne sait rien
+# d'une image vieille de plus de 90 jours, et le NTP ne passe pas partout.
+in_chroot systemctl enable killbit-horloge.service
+# timesyncd toléré en échec, et lui seul : il vient d'un paquet, donc il manque
+# dans un chroot repris par KILLBIT_RAPIDE=1 — où apt ne passe pas. Une image
+# publiée qui en serait privée est refusée par la CI, qui contrôle le paquet et
+# son lien d'activation.
+in_chroot systemctl enable systemd-timesyncd.service \
+  || log "systemd-timesyncd absent de ce chroot : image sans heure juste (construction rapide ?)"
+
 in_chroot systemctl disable systemd-networkd.service 2>/dev/null || true
 
 echo "killbit-live" > "$CHROOT/etc/hostname"
