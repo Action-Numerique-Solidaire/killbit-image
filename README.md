@@ -188,9 +188,17 @@ sudo ./build-iso.sh /chemin/killbit-live.iso
 | `KILLBIT_STUB_BUILD_DEPS` | `0` réembarque la vraie chaîne de compilation que killbit réclame, au lieu des paquets vides (voir plus bas) |
 | `KILLBIT_WITH_WIFI` | `0` retire micrologiciels Wi-Fi et `wpasupplicant` ; tous les rapports porteront alors « wifi non opérationnel » |
 | `KILLBIT_WITH_BROWSER` | `1` réembarque X et firefox, **sans** gestionnaire de fenêtres |
-| `KILLBIT_SQUASHFS_COMP` / `_LEVEL` / `_BLOCK` | Compression du squashfs (défaut `zstd`, niveau 22, blocs de 1 Mo) |
+| `KILLBIT_SQUASHFS_COMP` / `_LEVEL` / `_BLOCK` | Compression du squashfs (défaut `zstd`, niveau 18, blocs de 1 Mo). `_LEVEL=15` divise par deux le temps de cette étape, pour 15 Mo de plus : bon pour une image d'essai, pas pour une publication |
+| `KILLBIT_RAPIDE` | `1` reprend le chroot tel quel — ni apt, ni purge, ni initramfs, ni chargeurs : **54 s au lieu de 98**. Mode d'itération, pas de publication : l'image porte `construction=rapide` et la CI la refuse |
 | `KILLBIT_ISO_WORK` | Répertoire de travail (défaut `/srv/killbit-iso-build`) |
 | `KILLBIT_DISTRO` | Suite Debian (défaut `trixie`) |
+
+Pour itérer — une correction dans `overlay/`, une image à essayer tout de
+suite :
+
+```bash
+sudo KILLBIT_RAPIDE=1 ./build-iso.sh
+```
 
 Dépendances de l'hôte : `debootstrap`, `debian-archive-keyring`,
 `squashfs-tools`, `xorriso`. Les chargeurs BIOS **et** UEFI sont construits dans
@@ -289,19 +297,28 @@ Les paquets sont installés **sans recommandations**.
 
 ## Résultat mesuré
 
-| | Image d'origine | Après minimisation | + Wi-Fi | + chaîne de compilation (`v0.2.0`) | `v0.3.0` | `v0.3.1` | **Aujourd'hui (`v0.4.0`)** |
-|---|---|---|---|---|---|---|---|
-| ISO publiée | 522 Mo | 233 Mo | 338 Mo | 426 Mo | 320 Mo | 323 Mo | **323 Mo** |
-| Système embarqué sur disque | — | 450 Mo | 690 Mo | 1 129 Mo | 690 Mo | 698 Mo | 699 Mo |
-| Paquets installés dans l'image | — | 209 | 221 | 310 | 225 | 238 | 240 |
-| Construction à froid | — | 184 s | 225 s | — | 212 s | — | — |
-| Amorçage jusqu'au marqueur | — | ~6 s | ~5,5 s | — | ~5,5 s de temps noyau | ~5,5 s | ~5,5 s |
+| | Image d'origine | Après minimisation | + Wi-Fi | + chaîne de compilation (`v0.2.0`) | `v0.3.0` | `v0.3.1` | `v0.5.0` | **Aujourd'hui (`main`)** |
+|---|---|---|---|---|---|---|---|---|
+| ISO publiée | 522 Mo | 233 Mo | 338 Mo | 426 Mo | 320 Mo | 323 Mo | 323 Mo | **324 Mo** |
+| Système embarqué sur disque | — | 450 Mo | 690 Mo | 1 129 Mo | 690 Mo | 698 Mo | 699 Mo | 699 Mo |
+| Paquets installés dans l'image | — | 209 | 221 | 310 | 225 | 238 | 240 | 240 |
+| Construction à froid | — | 184 s | 225 s | — | 212 s | — | — | — |
+| Construction sur chroot réutilisé | — | — | — | — | — | 155 s | 155 s | **98 s** |
+| Construction rapide (`KILLBIT_RAPIDE=1`) | — | — | — | — | — | — | — | **54 s** |
+| Amorçage jusqu'au marqueur | — | ~6 s | ~5,5 s | — | ~5,5 s de temps noyau | ~5,5 s | ~5,5 s | ~5,5 s |
 
 Les 3 Mio pris entre la `v0.3.0` et la `v0.3.1` sont `ping` et `nslookup`
 (13 paquets, 8,3 Mo installés) : le prix de pouvoir poser un diagnostic réseau
 depuis le poste lui-même. La `v0.4.0` ajoute `rfkill` et `iw` (2 paquets,
 431 Kio) et le rapport de configuration, qui ne coûte que son script : l'ISO
 ne bouge pas.
+
+Le mégaoctet pris depuis la `v0.5.0` est le niveau de compression du squashfs,
+passé de 22 à 18 : **23 secondes de construction en moins pour 0,3 Mo**, le
+niveau 22 ne rendant rien (tableau complet dans
+[docs/CONSTRUCTION.md](docs/CONSTRUCTION.md)). Les 57 s reprises sur la
+construction viennent de là et de l'initramfs, qui était régénéré quatre fois
+par construction au lieu d'une.
 
 Les 106 Mo repris entre les deux dernières colonnes viennent de deux endroits,
 chacun mesuré sur le même chroot :
@@ -431,8 +448,11 @@ workflow vérifie que :
   paquets. Si un binaire de compilation réapparaît, c'est qu'un paquet vide a
   été remplacé par le vrai, et l'ISO a repris 88 Mo sans que personne l'ait
   demandé ;
-- les images **démarrent réellement**, en BIOS et en UEFI, dans QEMU, les deux
-  amorçages menés en parallèle ;
+- les images **démarrent réellement**, en BIOS et en UEFI, dans QEMU. L'UEFI a
+  son test d'amorçage ; le BIOS est couvert par le test du front, qui démarre
+  la même ISO sous SeaBIOS et attend le même marqueur avant d'aller plus loin.
+  Les deux machines virtuelles tournent **en parallèle** — le runner n'a pas
+  KVM, et quatre vCPU n'en font pas tourner une troisième gratuitement ;
 - le **front ncurses s'affiche, réagit, et ne part PAS tout seul** : le test
   attend que l'écran devienne bleu — `dialog` peint le fond, une console en
   texte jamais —, traverse l'écran de configuration, tape un identifiant au

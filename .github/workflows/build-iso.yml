@@ -382,6 +382,15 @@ jobs:
             echo "::error::le front n_affiche plus la configuration avant la saisie"; fail=1
           fi
 
+          # Une image construite avec KILLBIT_RAPIDE=1 reprend un chroot qui
+          # peut dater de plusieurs semaines : utile pour iterer, jamais pour
+          # publier. La CI part toujours d_un chroot neuf, et refuse le
+          # contraire plutot que de laisser passer une image a moitie fraiche.
+          if sudo grep -q '^construction=complete$' /mnt/sq/etc/killbit-image-release; then
+            echo "  OK       construction complete (chroot neuf)"
+          else
+            echo "::error::cette image n_a pas ete construite depuis un chroot neuf"; fail=1
+          fi
           if sudo grep -q '^front=guide$' /mnt/sq/etc/killbit-image-release; then
             echo "  OK       front=guide declare dans /etc/killbit-image-release"
           else
@@ -430,31 +439,39 @@ jobs:
           sudo umount /mnt/sq /mnt/iso
           exit $fail
 
-      - name: Tests d'amorçage réels (BIOS et UEFI en parallèle)
-        # Une ISO peut contenir tous les bons fichiers et paniquer au démarrage :
-        # c'est arrivé, faute de systemd-sysv donc de /sbin/init. Seul un
-        # démarrage réel le prouve. Pas de KVM sur un runner, donc émulation —
-        # d'où les deux amorçages menés en parallèle plutôt qu'à la suite.
+      - name: Amorçage UEFI et front ncurses (en parallèle)
+        # Deux machines virtuelles, menées ensemble :
+        #
+        #   - l'amorçage UEFI. Une ISO peut contenir tous les bons fichiers et
+        #     paniquer au démarrage : c'est arrivé, faute de systemd-sysv donc
+        #     de /sbin/init. Seul un démarrage réel le prouve ;
+        #   - le front. Le contrôle de contenu voit les fichiers, pas l'écran.
+        #     Un .bash_profile qui n'enchaîne pas, un dialog qui n'ouvre rien,
+        #     et l'opérateur se retrouve devant une console noire sur un poste
+        #     prêt à être effacé. On regarde donc l'écran, et on y tape un
+        #     identifiant.
+        #
+        # L'amorçage BIOS n'a plus d'étape a lui : le test du front démarre la
+        # MEME ISO en BIOS (pas de -bios, donc SeaBIOS) et attend le MEME
+        # marqueur avant d'aller plus loin. Le garder separement, c'etait
+        # payer un troisieme demarrage emule pour une couverture deja acquise.
+        #
+        # Pas de KVM sur un runner : tout est emule, et chaque machine prend
+        # 2 vCPU. Deux machines saturent deja les 4 vCPU du runner — en lancer
+        # une troisieme allongerait les deux autres au lieu de gagner du temps,
+        # ce qui est la raison pour laquelle il n'y en a que deux ici.
         timeout-minutes: 25
         run: |
           set -Eeuo pipefail
-          ./tests/boot-test.sh "$ISO" bios 900 > bios.log 2>&1 & pb=$!
           ./tests/boot-test.sh "$ISO" uefi 900 > uefi.log 2>&1 & pu=$!
+          ./tests/front-test.sh "$ISO" "$GITHUB_WORKSPACE/front-captures" 900 > front.log 2>&1 & pf=$!
           rc=0
-          wait "$pb" || rc=1
           wait "$pu" || rc=1
-          echo "::group::console BIOS"; cat bios.log; echo "::endgroup::"
+          wait "$pf" || rc=1
           echo "::group::console UEFI"; cat uefi.log; echo "::endgroup::"
-          if [ "$rc" -ne 0 ]; then echo "::error::un amorçage a échoué"; fi
+          echo "::group::front ncurses"; cat front.log; echo "::endgroup::"
+          if [ "$rc" -ne 0 ]; then echo "::error::un amorçage ou le front a échoué"; fi
           exit $rc
-
-      - name: Test du front ncurses
-        # Le contrôle de contenu voit les fichiers, pas l'écran. Un
-        # .bash_profile qui n'enchaîne pas, un dialog qui n'ouvre rien, et
-        # l'opérateur se retrouve devant une console noire sur un poste prêt à
-        # être effacé. On regarde donc l'écran, et on y tape un identifiant.
-        timeout-minutes: 20
-        run: ./tests/front-test.sh "$ISO" "$GITHUB_WORKSPACE/front-captures" 900
 
       - name: Récapitulatif
         if: always()

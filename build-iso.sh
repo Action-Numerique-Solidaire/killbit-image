@@ -69,19 +69,52 @@ KILLBIT_REPORT_URL="${KILLBIT_REPORT_URL:-https://actionnumeriquesolidaire.org}"
 # « : » ne sont pas là où il les cherche.
 KILLBIT_KEYMAP="${KILLBIT_KEYMAP:-fr}"
 
+# Construction rapide. Reprend le chroot TEL QUEL : ni apt, ni purge, ni
+# regeneration de l'initramfs, ni reconstruction des chargeurs. Ne refait que
+# ce qui depend de ce depot — killbit, l'overlay, les reglages — puis le
+# squashfs et l'ISO.
+#
+# C'est le mode d'ITERATION : une correction dans overlay/, une image a tester,
+# et une trentaine de secondes au lieu de deux minutes. Mesure sur ce chroot,
+# niveau de squashfs identique : 155 s en complete, 36 s en rapide.
+#
+# Ce n'est PAS un mode de publication : l'image produite depend de l'etat du
+# chroot, qui peut dater de plusieurs semaines et ne porte pas les mises a jour
+# de securite parues depuis. Deux garde-fous pour qu'on ne s'y trompe pas :
+#   - le script refuse de demarrer sans chroot deja construit ;
+#   - /etc/killbit-image-release porte « construction=rapide », que l'ecran
+#     d'accueil de l'image affiche, et que la CI refuse.
+# La CI ne s'en sert jamais : elle part d'un chroot neuf a chaque fois.
+KILLBIT_RAPIDE="${KILLBIT_RAPIDE:-0}"
+
 # Compression du squashfs. zstd décompresse plusieurs fois plus vite que xz, ce
 # qui raccourcit autant le démarrage chez l'opérateur que les tests d'amorçage,
 # pour quelques Mo de plus. Le noyau Debian 13 déclare CONFIG_SQUASHFS_ZSTD=y,
 # donc l'image reste montable (vérifié dans /boot/config-*).
 SQUASHFS_COMP="${KILLBIT_SQUASHFS_COMP:-zstd}"
-SQUASHFS_LEVEL="${KILLBIT_SQUASHFS_LEVEL:-22}"
+# Niveau zstd. Mesure sur ce chroot, blocs de 1 Mio, 8 coeurs, meme contenu a
+# chaque fois :
+#   22   266 Mio   75 s
+#   19   266 Mio   63 s
+#   18   266 Mio   52 s   <- retenu
+#   17   272 Mio   36 s
+#   16   277 Mio   33 s
+#   15   281 Mio   20 s
+#   12   282 Mio   14 s
+#    9   283 Mio    9 s
+# Le 22 ne rend RIEN : 0,3 Mo de moins que le 18 pour 23 s de plus, soit un
+# tiers du temps de cette etape, qui est la plus longue de la construction. En
+# dessous de 18 on paie en megaoctets : 6 Mo pour passer a 17, 15 Mo pour
+# passer a 15. Le 18 est donc le dernier niveau gratuit, et c'est celui-la.
+# KILLBIT_SQUASHFS_LEVEL=15 pour une image d'essai qu'on ne publie pas.
+SQUASHFS_LEVEL="${KILLBIT_SQUASHFS_LEVEL:-18}"
 # Taille de bloc du squashfs. Le defaut de mksquashfs est 128 Kio ; un bloc plus
 # grand donne au compresseur une fenetre plus large, donc une image plus petite.
 #
 # Mesure sur ce chroot, meme contenu a chaque fois :
 #   zstd 19, 128 Kio   295 067 648 octets   59 s
 #   zstd 22, 128 Kio   295 051 264 octets   74 s
-#   zstd 22, 1 Mio     276 103 168 octets   57 s   <- retenu
+#   zstd 22, 1 Mio     276 103 168 octets   57 s   <- bloc retenu
 #   xz,      1 Mio     261 079 040 octets   50 s
 # Le NIVEAU ne change rien (16 Kio entre 19 et 22) ; le BLOC reprend 18 Mo, et
 # sans coûter de temps : il y a moins de blocs a compresser. xz reprendrait
@@ -302,6 +335,8 @@ file "$WORK_ROOT/killbit" | grep -q 'ELF 64-bit' || die "killbit n'est pas un EL
 if [[ -d "$CHROOT" ]]; then
   log "Chroot existant réutilisé : $CHROOT (supprimer $WORK_ROOT pour repartir de zéro)"
 else
+  [[ "$KILLBIT_RAPIDE" == "1" ]] \
+    && die "Construction rapide impossible : aucun chroot dans $CHROOT.\n  Lancer une construction complète d'abord (sans KILLBIT_RAPIDE=1)."
   log "Debootstrap de $DISTRO (plusieurs minutes)"
   debootstrap "${DEBOOTSTRAP_OPTS[@]}" "$DISTRO" "$CHROOT" "$MIRROR"
 fi
@@ -346,32 +381,53 @@ EOF
 in_chroot() { chroot "$CHROOT" /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive "$@"; }
 
 # --- 3. Paquets ---------------------------------------------------------------
-log "apt-get update"
-in_chroot apt-get update
-in_chroot apt-get upgrade -y
-log "Installation des paquets (${#PACKAGES[@]} paquets, sans recommandations)"
-# --no-install-recommends garde l'image légère ; c'est pour cela que les pilotes
-# d'entrée X (xserver-xorg-input-libinput) sont listés explicitement, sans quoi
-# le clavier et la souris ne fonctionneraient pas sous X.
-in_chroot apt-get install -y --no-install-recommends "${PACKAGES[@]}"
+if [[ "$KILLBIT_RAPIDE" == "1" ]]; then
+  log "Construction rapide : apt saute, le chroot est repris tel quel"
+else
+  log "apt-get update"
+  in_chroot apt-get update
+  in_chroot apt-get upgrade -y
+  # L'initramfs etait regenere QUATRE fois par construction, mesure sur la CI :
+  # deux fois pendant l'installation des paquets (linux-image, puis live-boot),
+  # une fois explicitement, une derniere fois par les declencheurs dpkg de la
+  # purge des paquets de fabrication. Seule la DERNIERE compte — les trois
+  # autres sont du travail jete, 8 a 15 s chacune selon la machine.
+  #
+  # On gele donc la regeneration automatique pendant toute la phase apt, et on
+  # en fait une seule, a la fin, quand le contenu du chroot est definitif.
+  #
+  # initramfs-tools est installe seul d'abord, et c'est volontaire : sans noyau,
+  # son installation ne declenche aucune generation, et le fichier de
+  # configuration lui appartient alors. L'ecrire avant en aurait fait un
+  # conffile en conflit, que dpkg aurait signale a chaque construction.
+  log "initramfs-tools, et gel de la regeneration automatique"
+  in_chroot apt-get install -y --no-install-recommends initramfs-tools
+  sed -i 's/^update_initramfs=.*/update_initramfs=no/' \
+    "$CHROOT/etc/initramfs-tools/update-initramfs.conf"
 
-# Paquets vides pour les dependances de compilation de killbit (voir le bloc
-# KILLBIT_STUB_BUILD_DEPS). dpkg-deb construit un .deb sans aucun fichier : la
-# base dpkg le declare installe, « dpkg-query -W -f='${Status}' » rend
-# « install ok installed », et rien n'est ajoute a l'image. La description dit
-# ce qu'ils sont : personne ne doit decouvrir en atelier qu'un g++ de l'image
-# ne compile pas.
-if [[ "$KILLBIT_STUB_BUILD_DEPS" == "1" ]]; then
-  log "Paquets vides pour les dependances de compilation (${#BUILD_DEPS_KILLBIT[@]})"
-  # shellcheck disable=SC2016  # quotes simples voulues : ce script s'evalue
-  # dans le chroot. $p vient de son propre « for », et le -f='${Status}' doit
-  # arriver a dpkg-query tel quel, comme killbit l'ecrit.
-  in_chroot /bin/bash -c '
-    set -Eeuo pipefail
-    rm -rf /tmp/stub && mkdir -p /tmp/stub
-    for p in "$@"; do
-      mkdir -p "/tmp/stub/$p/DEBIAN"
-      cat > "/tmp/stub/$p/DEBIAN/control" <<CTRL
+  log "Installation des paquets (${#PACKAGES[@]} paquets, sans recommandations)"
+  # --no-install-recommends garde l'image légère ; c'est pour cela que les pilotes
+  # d'entrée X (xserver-xorg-input-libinput) sont listés explicitement, sans quoi
+  # le clavier et la souris ne fonctionneraient pas sous X.
+  in_chroot apt-get install -y --no-install-recommends "${PACKAGES[@]}"
+
+  # Paquets vides pour les dependances de compilation de killbit (voir le bloc
+  # KILLBIT_STUB_BUILD_DEPS). dpkg-deb construit un .deb sans aucun fichier : la
+  # base dpkg le declare installe, « dpkg-query -W -f='${Status}' » rend
+  # « install ok installed », et rien n'est ajoute a l'image. La description dit
+  # ce qu'ils sont : personne ne doit decouvrir en atelier qu'un g++ de l'image
+  # ne compile pas.
+  if [[ "$KILLBIT_STUB_BUILD_DEPS" == "1" ]]; then
+    log "Paquets vides pour les dependances de compilation (${#BUILD_DEPS_KILLBIT[@]})"
+    # shellcheck disable=SC2016  # quotes simples voulues : ce script s'evalue
+    # dans le chroot. $p vient de son propre « for », et le -f='${Status}' doit
+    # arriver a dpkg-query tel quel, comme killbit l'ecrit.
+    in_chroot /bin/bash -c '
+      set -Eeuo pipefail
+      rm -rf /tmp/stub && mkdir -p /tmp/stub
+      for p in "$@"; do
+        mkdir -p "/tmp/stub/$p/DEBIAN"
+        cat > "/tmp/stub/$p/DEBIAN/control" <<CTRL
 Package: $p
 Version: 0+killbit-image1
 Architecture: all
@@ -385,54 +441,52 @@ Description: paquet VIDE, present pour le controle de dependances de killbit
  n_apporte pas la fonction du vrai $p. Pour construire une image avec la
  vraie chaine de compilation : KILLBIT_STUB_BUILD_DEPS=0 ./build-iso.sh
 CTRL
-      dpkg-deb --build --root-owner-group "/tmp/stub/$p" "/tmp/stub/$p.deb" >/dev/null
+        dpkg-deb --build --root-owner-group "/tmp/stub/$p" "/tmp/stub/$p.deb" >/dev/null
+      done
+      dpkg -i /tmp/stub/*.deb
+      for p in "$@"; do
+        st=$(dpkg-query -W -f='"'"'${Status}'"'"' "$p")
+        [ "$st" = "install ok installed" ] \
+          || { echo "ERREUR : $p rend « $st » et non « install ok installed »" >&2; exit 1; }
+      done
+      rm -rf /tmp/stub
+    ' _ "${BUILD_DEPS_KILLBIT[@]}"
+  fi
+
+  # Un chroot réutilisé d'une construction à l'autre garde l'ANCIEN noyau quand
+  # linux-image-amd64 passe à une nouvelle version : les deux restent installés,
+  # avec leurs modules (108 Mo chacun), leurs initramfs (42 Mo) et leurs vmlinuz,
+  # et le squashfs embarque les deux. Mesuré : 414 Mo d'ISO au lieu de 323, pour
+  # un noyau dont rien ne démarre jamais. Une construction neuve n'a qu'un noyau
+  # et ne voit donc pas le problème — c'est la raison pour laquelle la CI ne
+  # l'aurait pas attrapé. On ne garde que celui que tire linux-image-amd64.
+  log "Purge des noyaux surnuméraires"
+  # shellcheck disable=SC2016  # quotes simples voulues : ce script s'evalue dans
+  # le chroot, et les « ${...} » sont des formats pour dpkg-query, pas des
+  # variables de l'hote.
+  in_chroot /bin/bash -c '
+    garde="$(dpkg-query -W -f="\${Depends}" linux-image-amd64 2>/dev/null \
+      | tr "," "\n" | grep -o "linux-image-[0-9][^ ]*" | head -1)"
+    [ -n "$garde" ] || { echo "  noyau a garder indetermine, rien a purger"; exit 0; }
+    echo "  noyau garde : $garde"
+    for p in $(dpkg-query -W -f="\${Package}\n" "linux-image-[0-9]*" 2>/dev/null); do
+      case "$p" in "$garde"*) continue ;; esac
+      echo "  purge : $p"
+      apt-get purge -y "$p" || exit 1
     done
-    dpkg -i /tmp/stub/*.deb
-    for p in "$@"; do
-      st=$(dpkg-query -W -f='"'"'${Status}'"'"' "$p")
-      [ "$st" = "install ok installed" ] \
-        || { echo "ERREUR : $p rend « $st » et non « install ok installed »" >&2; exit 1; }
-    done
-    rm -rf /tmp/stub
-  ' _ "${BUILD_DEPS_KILLBIT[@]}"
+  '
+
 fi
-
-# Un chroot réutilisé d'une construction à l'autre garde l'ANCIEN noyau quand
-# linux-image-amd64 passe à une nouvelle version : les deux restent installés,
-# avec leurs modules (108 Mo chacun), leurs initramfs (42 Mo) et leurs vmlinuz,
-# et le squashfs embarque les deux. Mesuré : 414 Mo d'ISO au lieu de 323, pour
-# un noyau dont rien ne démarre jamais. Une construction neuve n'a qu'un noyau
-# et ne voit donc pas le problème — c'est la raison pour laquelle la CI ne
-# l'aurait pas attrapé. On ne garde que celui que tire linux-image-amd64.
-log "Purge des noyaux surnuméraires"
-# shellcheck disable=SC2016  # quotes simples voulues : ce script s'evalue dans
-# le chroot, et les « ${...} » sont des formats pour dpkg-query, pas des
-# variables de l'hote.
-in_chroot /bin/bash -c '
-  garde="$(dpkg-query -W -f="\${Depends}" linux-image-amd64 2>/dev/null \
-    | tr "," "\n" | grep -o "linux-image-[0-9][^ ]*" | head -1)"
-  [ -n "$garde" ] || { echo "  noyau a garder indetermine, rien a purger"; exit 0; }
-  echo "  noyau garde : $garde"
-  for p in $(dpkg-query -W -f="\${Package}\n" "linux-image-[0-9]*" 2>/dev/null); do
-    case "$p" in "$garde"*) continue ;; esac
-    echo "  purge : $p"
-    apt-get purge -y "$p" || exit 1
-  done
-'
-
-# live-boot doit être présent avant la génération de l'initramfs pour que ses
-# hooks y soient inclus ; on régénère quel que soit l'ordre choisi par apt.
-log "Régénération de l'initramfs avec le support live-boot"
-in_chroot update-initramfs -u -k all
 
 # --- 4. killbit et overlay ----------------------------------------------------
 log "Installation de killbit et de l'overlay"
 install -D -m 0755 -o root -g root "$WORK_ROOT/killbit" "$CHROOT/usr/local/bin/killbit"
-printf 'url=%s\nsha256=%s\nbase=debian-%s\nreport_url=%s\nfront=%s\nwifi=%s\nmode=%s\ndeps_compilation=%s\nbuilt=%s\n' \
+printf 'url=%s\nsha256=%s\nbase=debian-%s\nreport_url=%s\nfront=%s\nwifi=%s\nmode=%s\ndeps_compilation=%s\nconstruction=%s\nbuilt=%s\n' \
   "$KILLBIT_URL" "$actual_sha" "$DISTRO" "$KILLBIT_REPORT_URL" "guide" \
   "$([[ "$KILLBIT_WITH_WIFI" == "1" ]] && echo oui || echo non)" \
   "$([[ "$KILLBIT_WITH_BROWSER" == "1" ]] && echo graphique || echo console)" \
   "$([[ "$KILLBIT_STUB_BUILD_DEPS" == "1" ]] && echo vides || echo reelles)" \
+  "$([[ "$KILLBIT_RAPIDE" == "1" ]] && echo rapide || echo complete)" \
   "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
   > "$CHROOT/etc/killbit-image-release"
 
@@ -539,60 +593,76 @@ in_chroot systemctl disable systemd-networkd.service 2>/dev/null || true
 echo "killbit-live" > "$CHROOT/etc/hostname"
 
 # --- 5. Chargeur UEFI (GRUB), construit DANS le chroot ------------------------
-log "Construction du chargeur UEFI (GRUB x86_64-efi)"
-# NE PAS redefinir prefix ici. grub-mkstandalone embarque ses modules dans un
-# memdisk et prefix pointe dessus ; le faire pointer vers l'ISO fait chercher
-# les modules dans /boot/grub/x86_64-efi/ qui n'existe pas sur le media, et
-# GRUB tombe sur son invite avec « configfile.mod not found ». Verifie en VM.
-# search suffit : il positionne $root sur l'ISO pour la lecture du menu.
-cat > "$CHROOT/tmp/grub-embed.cfg" <<EOF
+# Ces artefacts ne dependent que des paquets Debian, jamais de ce depot : en
+# construction rapide on reprend ceux de la construction precedente, qui sont
+# dans $WORK_ROOT a cote du chroot. Ils manquent ? C'est que le chroot n'a
+# jamais servi a une construction complete, et la rapide n'a rien a reprendre.
+if [[ "$KILLBIT_RAPIDE" == "1" ]]; then
+  [[ -f "$WORK_ROOT/efi.img" && -f "$WORK_ROOT/bios/isolinux.bin" ]] \
+    || die "Construction rapide impossible : les artefacts d_amorcage manquent dans $WORK_ROOT.\n  Lancer une construction complete d_abord (sans KILLBIT_RAPIDE=1)."
+  log "Construction rapide : chargeurs repris de $WORK_ROOT"
+else
+  log "Construction du chargeur UEFI (GRUB x86_64-efi)"
+  # NE PAS redefinir prefix ici. grub-mkstandalone embarque ses modules dans un
+  # memdisk et prefix pointe dessus ; le faire pointer vers l'ISO fait chercher
+  # les modules dans /boot/grub/x86_64-efi/ qui n'existe pas sur le media, et
+  # GRUB tombe sur son invite avec « configfile.mod not found ». Verifie en VM.
+  # search suffit : il positionne $root sur l'ISO pour la lecture du menu.
+  cat > "$CHROOT/tmp/grub-embed.cfg" <<EOF
 search --no-floppy --set=root --label $VOLID
 configfile /boot/grub/grub.cfg
 EOF
 
-# shellcheck disable=SC2016  # quotes simples voulues : ce script s'evalue
-# dans le chroot, pas sur l'hote. Une expansion ici casserait grub-mkstandalone.
-in_chroot /bin/bash -c '
-  set -Eeuo pipefail
-  grub-mkstandalone -O x86_64-efi -o /tmp/BOOTX64.EFI \
-    --locales= --themes= --fonts= \
-    "boot/grub/grub.cfg=/tmp/grub-embed.cfg"
-  kb=$(( ($(stat -c %s /tmp/BOOTX64.EFI) / 1024) + 512 ))
-  mkfs.vfat -n KILLBITEFI -C /tmp/efi.img "$kb" >/dev/null
-  mmd   -i /tmp/efi.img ::/EFI ::/EFI/BOOT
-  mcopy -i /tmp/efi.img /tmp/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
-'
-install -m 0644 "$CHROOT/tmp/efi.img" "$WORK_ROOT/efi.img"
-rm -f "$CHROOT/tmp/efi.img" "$CHROOT/tmp/BOOTX64.EFI" "$CHROOT/tmp/grub-embed.cfg"
+  # shellcheck disable=SC2016  # quotes simples voulues : ce script s'evalue
+  # dans le chroot, pas sur l'hote. Une expansion ici casserait grub-mkstandalone.
+  in_chroot /bin/bash -c '
+    set -Eeuo pipefail
+    grub-mkstandalone -O x86_64-efi -o /tmp/BOOTX64.EFI \
+      --locales= --themes= --fonts= \
+      "boot/grub/grub.cfg=/tmp/grub-embed.cfg"
+    kb=$(( ($(stat -c %s /tmp/BOOTX64.EFI) / 1024) + 512 ))
+    mkfs.vfat -n KILLBITEFI -C /tmp/efi.img "$kb" >/dev/null
+    mmd   -i /tmp/efi.img ::/EFI ::/EFI/BOOT
+    mcopy -i /tmp/efi.img /tmp/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+  '
+  install -m 0644 "$CHROOT/tmp/efi.img" "$WORK_ROOT/efi.img"
+  rm -f "$CHROOT/tmp/efi.img" "$CHROOT/tmp/BOOTX64.EFI" "$CHROOT/tmp/grub-embed.cfg"
 
-# Les artefacts d'amorçage BIOS sont sortis du chroot MAINTENANT, pour que les
-# paquets qui les fournissent puissent être purgés avant le squashfs. Les lus
-# plus tard depuis le chroot, ils y auraient obligé à garder 37 Mo d'outils de
-# fabrication dans l'image livrée.
-log "Extraction des artefacts isolinux"
-install -d -m 0755 "$WORK_ROOT/bios"
-install -m 0644 "$CHROOT/usr/lib/ISOLINUX/isolinux.bin" "$WORK_ROOT/bios/isolinux.bin"
-install -m 0644 "$CHROOT/usr/lib/ISOLINUX/isohdpfx.bin" "$WORK_ROOT/bios/isohdpfx.bin"
-cp -a "$CHROOT/usr/lib/syslinux/modules/bios/"*.c32 "$WORK_ROOT/bios/" 2>/dev/null || true
+  # Les artefacts d'amorçage BIOS sont sortis du chroot MAINTENANT, pour que les
+  # paquets qui les fournissent puissent être purgés avant le squashfs. Les lus
+  # plus tard depuis le chroot, ils y auraient obligé à garder 37 Mo d'outils de
+  # fabrication dans l'image livrée.
+  log "Extraction des artefacts isolinux"
+  install -d -m 0755 "$WORK_ROOT/bios"
+  install -m 0644 "$CHROOT/usr/lib/ISOLINUX/isolinux.bin" "$WORK_ROOT/bios/isolinux.bin"
+  install -m 0644 "$CHROOT/usr/lib/ISOLINUX/isohdpfx.bin" "$WORK_ROOT/bios/isohdpfx.bin"
+  cp -a "$CHROOT/usr/lib/syslinux/modules/bios/"*.c32 "$WORK_ROOT/bios/" 2>/dev/null || true
+
+fi
 
 # --- 6. Nettoyage -------------------------------------------------------------
-# Les outils de fabrication de l'amorçage ne servent plus : leurs artefacts sont
-# déjà sortis du chroot. 37 Mo installés qui n'ont rien à faire dans une image
-# dont le seul rôle est d'effacer des disques.
-log "Purge des paquets de fabrication (${#BUILD_ONLY_PACKAGES[@]} paquets)"
-in_chroot apt-get purge -y "${BUILD_ONLY_PACKAGES[@]}"
-in_chroot apt-get autoremove --purge -y
+if [[ "$KILLBIT_RAPIDE" == "1" ]]; then
+  log "Construction rapide : purge et menage sautes (deja faits dans ce chroot)"
+else
+  # Les outils de fabrication de l'amorçage ne servent plus : leurs artefacts sont
+  # déjà sortis du chroot. 37 Mo installés qui n'ont rien à faire dans une image
+  # dont le seul rôle est d'effacer des disques.
+  log "Purge des paquets de fabrication (${#BUILD_ONLY_PACKAGES[@]} paquets)"
+  in_chroot apt-get purge -y "${BUILD_ONLY_PACKAGES[@]}"
+  in_chroot apt-get autoremove --purge -y
 
-# Ce que debootstrap a posé avant les règles dpkg d'exclusion.
-log "Retrait de la documentation et des traductions déjà installées"
-for d in usr/share/doc usr/share/man usr/share/info usr/share/groff; do
-  if [[ -d "${CHROOT:?}/$d" ]]; then
-    find "${CHROOT:?}/$d" -mindepth 1 -delete 2>/dev/null || true
+  # Ce que debootstrap a posé avant les règles dpkg d'exclusion.
+  log "Retrait de la documentation et des traductions déjà installées"
+  for d in usr/share/doc usr/share/man usr/share/info usr/share/groff; do
+    if [[ -d "${CHROOT:?}/$d" ]]; then
+      find "${CHROOT:?}/$d" -mindepth 1 -delete 2>/dev/null || true
+    fi
+  done
+  if [[ -d "${CHROOT:?}/usr/share/locale" ]]; then
+    find "${CHROOT:?}/usr/share/locale" -mindepth 1 -maxdepth 1 -type d \
+      ! -name 'fr' ! -name 'fr_FR*' -exec rm -rf {} + 2>/dev/null || true
   fi
-done
-if [[ -d "${CHROOT:?}/usr/share/locale" ]]; then
-  find "${CHROOT:?}/usr/share/locale" -mindepth 1 -maxdepth 1 -type d \
-    ! -name 'fr' ! -name 'fr_FR*' -exec rm -rf {} + 2>/dev/null || true
+
 fi
 
 in_chroot apt-get clean
@@ -606,6 +676,25 @@ cleanup
 trap - EXIT
 
 # --- 7. Noyau, initrd, squashfs -----------------------------------------------
+# L'unique generation de l'initramfs, et la derniere operation qui touche au
+# chroot : live-boot est installe (ses hooks y seront donc), les paquets de
+# fabrication sont purges, la documentation est retiree. On remet d'abord le
+# reglage par defaut — livrer une image ou update-initramfs serait
+# silencieusement desactive serait un piege pour qui installerait un noyau
+# depuis elle — puis on repart d'un initramfs NEUF plutot que de mettre a jour
+# celui qu'un chroot reutilise traine peut-etre.
+if [[ "$KILLBIT_RAPIDE" == "1" ]] && compgen -G "$CHROOT/boot/initrd.img-*" >/dev/null; then
+  # Rien n'a bouge dans le chroot : l'initramfs de la construction precedente
+  # est exactement celui qu'on regenererait.
+  log "Construction rapide : initramfs repris tel quel"
+else
+  log "Generation de l'initramfs (une seule, avec le support live-boot)"
+  sed -i 's/^update_initramfs=.*/update_initramfs=yes/' \
+    "$CHROOT/etc/initramfs-tools/update-initramfs.conf"
+  rm -f "$CHROOT"/boot/initrd.img-*
+  in_chroot update-initramfs -c -k all
+fi
+
 log "Extraction du noyau et de l'initrd"
 install -d -m 0755 "$ISO_STAGE/live" "$ISO_STAGE/isolinux" "$ISO_STAGE/boot/grub"
 kernel="$(find "$CHROOT/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -n1)"

@@ -37,14 +37,15 @@ debootstrap trixie  ──►  chroot minimal
 | # | Étape | Pourquoi |
 |---|---|---|
 | 1 | Télécharger killbit et vérifier son empreinte | Inutile de construire 500 Mo si le binaire n'est pas celui attendu. L'échec est immédiat. |
-| 2 | `debootstrap --variant=minbase trixie` | Base Debian minimale. Réutilisée si le chroot existe déjà, ce qui ramène un rebuild à environ 90 secondes. |
+| 2 | `debootstrap --variant=minbase trixie` | Base Debian minimale. Réutilisée si le chroot existe déjà, ce qui ramène un rebuild à une centaine de secondes — et à une cinquantaine avec `KILLBIT_RAPIDE=1`. |
 | 3 | `apt-get install --no-install-recommends` | Garde l'image légère. Impose en contrepartie de lister explicitement ce que les recommandations auraient apporté. |
-| 4 | `update-initramfs` | `live-boot` doit être présent **avant** la génération, pour que ses hooks y entrent. On régénère quel que soit l'ordre choisi par apt. |
+| 4 | Geler `update_initramfs` | `initramfs-tools` est installé seul, puis sa configuration passe à `no`. Sans cela l'initramfs est régénéré **quatre fois** par construction, alors qu'une seule compte. Voir plus bas. |
 | 5 | Installer killbit et l'overlay | Le binaire va dans `/usr/local/bin`, l'empreinte dans `/etc/killbit-image-release`. |
 | 6 | `grub-mkstandalone` **dans le chroot** | Produit `BOOTX64.EFI` puis une image FAT `efi.img`. Fait dans le chroot, l'hôte n'a donc besoin ni de `grub-efi-amd64-bin` ni de `mtools`. |
 | 6bis | Extraire `isolinux.bin`, `isohdpfx.bin` et les `*.c32` | Les sortir du chroot **maintenant** est ce qui permet de purger juste après les paquets qui les fournissent. Lus plus tard, ils auraient imposé de garder 37 Mo d'outils de fabrication dans l'image livrée. |
 | 6ter | Purge des paquets de fabrication, de la doc, des pages de manuel et des locales non françaises | Une image d'effacement hors ligne n'a pas besoin de `mtools` ni de pages de manuel. |
-| 7 | `mksquashfs` | `zstd` niveau 22, **blocs de 1 Mo**. zstd décompresse plusieurs fois plus vite que `xz`, ce qui raccourcit autant le démarrage chez l'opérateur que les tests d'amorçage ; le noyau Debian 13 déclare `CONFIG_SQUASHFS_ZSTD=y`. Le bloc compte bien plus que le niveau : voir le tableau de mesures plus bas. |
+| 6quater | `update-initramfs -c -k all`, **une seule fois** | Le contenu du chroot est définitif : live-boot est là, les outils de fabrication sont partis. Le réglage par défaut est rétabli avant, pour ne pas livrer une image où `update-initramfs` serait silencieusement désactivé. |
+| 7 | `mksquashfs` | `zstd` niveau **18**, **blocs de 1 Mo**. zstd décompresse plusieurs fois plus vite que `xz`, ce qui raccourcit autant le démarrage chez l'opérateur que les tests d'amorçage ; le noyau Debian 13 déclare `CONFIG_SQUASHFS_ZSTD=y`. Le bloc compte beaucoup, le niveau aussi mais pas où on croyait : voir les deux tableaux de mesures plus bas. |
 | 8 | Menus isolinux et GRUB | Un menu par mode d'amorçage. |
 | 9 | `xorriso` | Assemble l'ISO avec **deux entrées El Torito**. |
 
@@ -68,7 +69,48 @@ au préalable) :
 | `xorriso` | 2 s |
 | **Total** | **212 s** |
 
-### Le réglage du squashfs, mesuré
+### Ce qui a été repris sur le temps de construction
+
+Trois mesures ont suffi à savoir où regarder. Sur la CI, qui part d'un chroot
+neuf à chaque fois, la construction de l'ISO prenait **141 s** ; en local, sur
+un chroot réutilisé, **155 s**.
+
+**L'initramfs était régénéré quatre fois.** Compté dans le journal de la CI :
+deux fois pendant l'installation des paquets (`linux-image`, puis `live-boot`),
+une fois explicitement, une dernière fois par les déclencheurs `dpkg` de la
+purge des paquets de fabrication. Seule la dernière finit dans l'image ; les
+trois autres sont du travail jeté, 8 à 15 s chacune. `initramfs-tools` est
+désormais installé seul d'abord — sans noyau, son installation ne déclenche
+rien —, sa configuration passe à `update_initramfs=no` pendant toute la phase
+apt, et la génération se fait une seule fois, à la fin, quand le contenu du
+chroot est définitif. Le réglage est rétabli juste avant, pour ne pas livrer
+une image où une mise à jour de noyau échouerait en silence.
+
+**Le niveau 22 du squashfs ne rendait rien.** Même chroot, blocs de 1 Mio,
+8 cœurs, même contenu à chaque fois :
+
+| Niveau zstd | Taille | Durée |
+|---|---|---|
+| 22 | 279 121 920 o | 75 s |
+| 19 | 279 126 016 o | 63 s |
+| **18** *(retenu)* | **279 433 216 o** | **52 s** |
+| 17 | 285 491 200 o | 36 s |
+| 16 | 291 102 720 o | 33 s |
+| 15 | 295 690 240 o | 20 s |
+| 12 | 296 460 288 o | 14 s |
+| 9 | 296 968 192 o | 9 s |
+
+Entre 18 et 22 : **0,3 Mo**, pour 23 secondes — un tiers de l'étape la plus
+longue de la construction. En dessous de 18, on paie en mégaoctets pour de
+bon : 6 Mo pour passer à 17, 15 Mo pour passer à 15. Le 18 est donc le dernier
+niveau gratuit, et c'est celui retenu. `KILLBIT_SQUASHFS_LEVEL=15` reste là
+pour une image d'essai qu'on ne publie pas.
+
+**Résultat mesuré** : construction locale sur chroot réutilisé **155 s → 98 s**,
+ISO 323 → 324 Mo. Les deux étapes qui dominent maintenant sont le squashfs
+(51 s) et la génération de l'initramfs (15 s).
+
+### Le réglage du bloc, mesuré
 
 Même chroot, même contenu, quatre réglages :
 
@@ -76,11 +118,10 @@ Même chroot, même contenu, quatre réglages :
 |---|---|---|
 | `zstd` 19, blocs de 128 Kio *(ancien)* | 295 067 648 o | 59 s |
 | `zstd` 22, blocs de 128 Kio | 295 051 264 o | 74 s |
-| **`zstd` 22, blocs de 1 Mio** *(retenu)* | **276 103 168 o** | 57 s |
+| **`zstd` 22, blocs de 1 Mio** *(bloc retenu)* | **276 103 168 o** | 57 s |
 | `xz`, blocs de 1 Mio | 261 079 040 o | 50 s |
 
-Le **niveau** ne change rien : 16 Kio d'écart entre 19 et 22, pour 15 s de plus.
-C'est la **taille de bloc** qui compte — 18 Mo repris, et un peu plus vite, parce
+C'est la **taille de bloc** qui a repris 18 Mo, et un peu plus vite, parce
 qu'il y a moins de blocs à compresser. `xz` reprendrait encore 14 Mo et se
 construit même plus vite ici, mais il décompresse plusieurs fois plus lentement,
 à chaque démarrage de chaque poste : le défaut reste `zstd`.
@@ -90,8 +131,31 @@ toutes deux proportionnelles à la taille de l'image, ce qui fait de la
 minimisation le principal levier sur le temps de construction — l'installation
 est passée de 150 s à 71 s en retirant X et firefox.
 
-Réutiliser le chroot existant supprime `debootstrap` et l'essentiel de
-l'installation : un rebuild tombe sous la minute et demie.
+### Itérer : `KILLBIT_RAPIDE=1`
+
+Corriger trois lignes dans `overlay/` et vouloir l'image pour les essayer ne
+justifie pas de repasser par apt, la purge et l'initramfs : rien de tout cela
+ne dépend de ce dépôt.
+
+```bash
+sudo KILLBIT_RAPIDE=1 ./build-iso.sh
+```
+
+reprend le chroot tel quel, refait killbit, l'overlay et les réglages, puis le
+squashfs et l'ISO : **54 s** au lieu de 98. Avec `KILLBIT_SQUASHFS_LEVEL=15`
+en plus, une vingtaine de secondes.
+
+Ce n'est pas un mode de publication, et le script fait en sorte qu'on ne
+puisse pas s'y tromper :
+
+- il refuse de démarrer sans chroot déjà construit, et sans les artefacts
+  d'amorçage de la construction précédente ;
+- `/etc/killbit-image-release` porte `construction=rapide`, que l'écran
+  d'accueil de l'image affiche ;
+- la **CI refuse** une image qui ne porte pas `construction=complete`.
+
+L'image ainsi produite dépend de l'état du chroot, qui peut dater de plusieurs
+semaines et ne porte pas les mises à jour de sécurité parues depuis.
 
 ---
 
@@ -622,11 +686,18 @@ sur `ubuntu-24.04`.
    `make` doivent être **absents** du système de fichiers alors que le critère
    de killbit passe sur les seize paquets. S'ils réapparaissent, c'est qu'un
    paquet vide a été remplacé par le vrai et que l'ISO a repris 88 Mo.
-7. **Tests d'amorçage réels**, BIOS et UEFI menés **en parallèle**. Le runner
-   n'a pas KVM, les deux amorçages tournent donc en émulation : les enchaîner
-   coûtait le double pour rien, les deux processus QEMU ne se gênant qu'à la
-   marge sur quatre vCPU.
-8. **Test du front ncurses**, sortie de secours comprise (voir § 6).
+7. **Amorçage UEFI et test du front, menés en parallèle** — sortie de secours
+   comprise (voir § 6). Le runner n'a pas KVM : tout tourne en émulation, et
+   chaque machine prend 2 vCPU. Deux machines saturent déjà les quatre vCPU du
+   runner, en lancer une troisième allongerait les deux autres au lieu de
+   gagner du temps.
+
+   Il n'y a plus d'étape d'amorçage BIOS : le test du front démarre la **même
+   ISO en BIOS** (pas de `-bios`, donc SeaBIOS) et attend le **même marqueur**
+   avant d'aller plus loin. La garder séparément, c'était payer un troisième
+   démarrage émulé pour une couverture déjà acquise — 97 s par passage.
+   Mesuré : les deux étapes de test passent de 222 s enchaînées à environ
+   130 s menées ensemble.
 10. Publication, dans un **job distinct** : une seule release porte les deux
     images, elle attend donc les deux constructions. Prerelease glissante
     `latest` à chaque push sur `main`, release versionnée sur tag `v*`.
